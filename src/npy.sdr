@@ -1,82 +1,166 @@
-// 100% Pure-Sidra NumPy `.npy` (v1.0 / v2.0) reader & writer (`num.npy`).
+// 100% Pure-Sidra NumPy `.npy` (v1.0 / v2.0) & `.npz` reader/writer (`num.npy`).
 //
 // Zero custom C code:
-// - Reads via `sys.fs.withMmap` with 64-bit safe byte offsets (no 2 GiB truncation).
-// - Writes directly from `NdArray.buf` via `fopen`/`fwrite`/`fclose` and checks
-//   `fclose` return value so delayed flush errors are never swallowed.
-// - Supports single- or double-quoted header keys, strict Python tuple syntax
-//   (rejects `(2)`, accepts `()`, `(2,)`, `(2, 3)`), C-order and Fortran-order,
-//   and automatic v2.0 headers when header length exceeds 65535 bytes.
+// - Direct read-only POSIX `mmap` with 64-bit offsets (zero intermediate `Bytes`/heap
+//   copies of `.npy` payloads or `.npz` compressed streams).
+// - Reusable `NpzArchive` handle: single `mmap`, O(1) `Map`-indexed ZIP Central
+//   Directory, single-pass streaming zlib inflate directly into destination buffers
+//   (`MutNdArray` or caller `Ptr`), deterministic `closeNpz` / `withNpz` RAII plus
+//   GC finalizer safety net.
+// - Zero-boxing bulk copy & direct-read primitives (`npyCopy2dToF64Ptr`,
+//   `npyCopy2dToF32Ptr`, `npyCopyToF64Ptr`, `npyCopyToF32Ptr`, `npzReadToF64Ptr`,
+//   `npzReadToF32Ptr`, `npzLoadAsF64`, `npzLoadAsF32`, `npyReadToF64Ptr`,
+//   `npyReadToF32Ptr`) alongside full backward-compatible `listNpz`/`inspectNpz`/`loadNpz`.
 // - Supported little-endian dtypes: `<f8`, `<f4`, `<i8`, `<i4`, `|b1`.
 
 use std.option.{Option, Some, None}
 use std.list.{listRev}
+use std.map.{Map, mapWithCapacity, mapGet, mapInsert, mapContains}
+use std.hash
 use std.str.{intToStr, parseInt}
-use sys.fs.{Mmap, withMmap, mmapLen, mmapByteAt64, mmapSliceToString, mmapReadBytes}
-use std.bytes.{bytesWithPtr}
-use sys.ffi.{copyBytes}
+use sys.fs.{isDir}
+use sys.ffi.{
+    withForeign, withStack, foreignNew, fnPtrTyped, fnPtrRaw,
+    offset, byteAt, setByte, readU16Le, readU32Le, readI32Le, readI64Le,
+    readF32Le, readF64Le, writeI32Le, writeU32Le, writeI64Le, writeF32Le, writeF64Le,
+    toInt, ptrFromInt, sliceToString
+}
 use num.dtype.{
-    DType, F64, F32, I64, I32, Bool8, dtypeDescr,
-    NumErr, DTypeMismatch, InvalidNpy, IoError, CapacityOverflow,
-    i32MaxVal, Scalar, NpyCodec, npyDType, scalarZero, scalarBytes
+    DType, F64, F32, I64, I32, Bool8, dtypeDescr, dtypeBytes,
+    NumErr, DTypeMismatch, InvalidNpy, IoError, CapacityOverflow, RankMismatch, InvalidArgument,
+    i32MaxVal, Scalar, NpyCodec, npyDType, scalarZero, scalarBytes, scalarReadLe,
+    scalarToFloat64, scalarToFloat32
 }
 use num.array.{
-    NdArray, NdArrayRepr, MutNdArray, contiguous, validateShape, allocRawBytesChecked,
-    checkedByteSize, mutUninitShape, unsafeFreeze, isRowMajorStrides
+    NdArray, NdArrayRepr, contiguous, validateShape, allocRawBytesChecked,
+    checkedByteSize, isRowMajorStrides, logicalToElemOffset, computeRowMajorStrides
 }
+use num.simd.{f32ToF64Ptr, f64ToF32Ptr}
 
 extern "fopen" def c_fopen(path: String, mode: String): Option Ptr
-extern "fwrite" def c_fwrite(buf: ScopedPtr, size: Int64, count: Int64, stream: Ptr): Int64
+extern "fwrite" def c_fwrite(buf: ScopedPtr, size: Int, count: Int, stream: Ptr): Int
 extern "fclose" def c_raw_fclose(stream: Ptr): Int32
-extern noalloc "malloc" def c_malloc(sz: Int64): Option Ptr
+extern noalloc "fileno" def c_raw_fileno(stream: Ptr): Int32
+extern noalloc "fseek" def c_raw_fseek(stream: Ptr, off: Int, whence: Int32): Int32
+extern noalloc "ftell" def c_raw_ftell(stream: Ptr): Int
+extern noalloc "mmap" def c_mmap(
+    addr: Option Ptr, len: Int, prot: Int32, flags: Int32, fd: Int32, off: Int
+): Option Ptr
+extern noalloc "munmap" def c_raw_munmap(addr: Ptr, len: Int): Int32
+extern noalloc "malloc" def c_malloc(sz: Int): Option Ptr
 extern noalloc "free" def c_free(p: Ptr): Void
-extern noalloc "memcpy" def c_memcpy(dst: ScopedPtr, src: Ptr, n: Int64): Ptr
-extern noalloc "memcpy" def c_memcpy_from_scoped(dst: Ptr, src: ScopedPtr, n: Int64): Ptr
-
-def withMmapSlicePtr(mm: Mmap, off: Int, len: Int, f: (Ptr) -> a): a = {
-    let bs = mmapReadBytes(mm, off, len);
-    match c_malloc(if (len > 0) len else 1) {
-        Some(raw) -> {
-            if (len > 0) {
-                bytesWithPtr(bs, (sp, _) -> {
-                    let _ = c_memcpy_from_scoped(raw, sp, len);
-                    ()
-                })
-            } else ();
-            let res = f(raw);
-            c_free(raw);
-            res
-        },
-        None -> {
-            let raw = ptrAllocBytes(if (len > 0) len else 1);
-            f(raw)
-        },
-    }
-}
+extern noalloc "memcpy" def c_memcpy_ptr(dst: Ptr, src: Ptr, n: Int): Ptr
 
 // Direct system zlib (`-lz`) bindings for `.npz` Deflate decompression (LP64 `sizeof(z_stream) == 112`)
 extern "zlibVersion" def c_zlibVersion(): Ptr
 extern "inflateInit2_" def c_raw_inflateInit2(strm: ScopedPtr, windowBits: Int32, version: Ptr, streamSize: Int32): Int32
 extern "inflate" def c_raw_inflate(strm: ScopedPtr, flush: Int32): Int32
 extern "inflateEnd" def c_raw_inflateEnd(strm: ScopedPtr): Int32
-extern noalloc "crc32" def c_raw_crc32(crc: Int64, buf: Ptr, len: Int32): Int64
+extern noalloc "crc32" def c_raw_crc32(crc: Int, buf: Ptr, len: Int32): Int
 
 def c_fclose(stream: Ptr): Int = i32ToInt(c_raw_fclose(stream))
+def c_munmap(addr: Ptr, len: Int): Int = i32ToInt(c_raw_munmap(addr, len))
 def c_inflateInit2(strm: ScopedPtr, windowBits: Int, version: Ptr, streamSize: Int): Int =
     i32ToInt(c_raw_inflateInit2(strm, intToI32(windowBits), version, intToI32(streamSize)))
 def c_inflate(strm: ScopedPtr, flush: Int): Int = i32ToInt(c_raw_inflate(strm, intToI32(flush)))
 def c_inflateEnd(strm: ScopedPtr): Int = i32ToInt(c_raw_inflateEnd(strm))
-def c_crc32(crc: Int64, buf: Ptr, len: Int): Int64 = c_raw_crc32(crc, buf, intToI32(len))
+def c_crc32(crc: Int, buf: Ptr, len: Int): Int = c_raw_crc32(crc, buf, intToI32(len))
 
-/// Parsed metadata header of a `.npy` file.
+/// Parsed metadata header of a `.npy` file or `.npz` member.
 pub data NpyHeader {
     major: Int,
     minor: Int,
     dtype: DType,
     fortranOrder: Bool,
     shape: List Int,
-    dataOffset: Int64,
+    dataOffset: Int,
 }
+
+// ============================================================================
+// Direct Read-Only POSIX `mmap` & RAII / GC Control Block
+// ============================================================================
+
+def mmapFileRaw(path: String): Result (Option Ptr, Int) NumErr =
+    if (isDir(path)) Err(IoError("cannot map directory: " + path))
+    else match c_fopen(path, "rb") {
+        None -> Err(IoError("failed to open file: " + path)),
+        Some(fp) -> {
+            let seekRc = i32ToInt(c_raw_fseek(fp, 0, 2i32)); // SEEK_END = 2
+            let fileLen = if (seekRc == 0) c_raw_ftell(fp) else -1;
+            if (fileLen < 0) {
+                let _ = c_fclose(fp);
+                Err(IoError("failed to determine file size: " + path))
+            } else if (fileLen == 0) {
+                let _ = c_fclose(fp);
+                Ok((None, 0))
+            } else {
+                let fd = c_raw_fileno(fp);
+                // PROT_READ = 1, MAP_PRIVATE = 2 (identical on macOS and Linux)
+                let mappedOpt = c_mmap(None, fileLen, 1i32, 2i32, fd, 0);
+                let _ = c_fclose(fp);
+                match mappedOpt {
+                    None -> Err(IoError("mmap failed for " + path)),
+                    Some(p) ->
+                        if (toInt(p) == -1) Err(IoError("mmap failed (MAP_FAILED) for " + path))
+                        else Ok((Some(p), fileLen)),
+                }
+            }
+        },
+    }
+
+def withMappedFile(path: String, f: (Option Ptr, Int) -> Result a NumErr): Result a NumErr = {
+    let (ptrOpt, fileLen) = mmapFileRaw(path)?;
+    let res = f(ptrOpt, fileLen);
+    match ptrOpt {
+        Some(p) -> { let _ = c_munmap(p, fileLen); () },
+        None -> (),
+    };
+    res
+}
+
+// GC finalizer for `NpzArchive`'s 16-byte control block `[mappedAddr, mappedLen]`.
+// If `closeNpz` was already called, `mappedAddr == 0` so only the control block is freed.
+def npzMmapCtrlFinalize(ctrl: Ptr): Void = {
+    let addr = readI64Le(ctrl, 0);
+    let len = readI64Le(ctrl, 8);
+    if (addr != 0) {
+        writeI64Le(ctrl, 0, 0);
+        match ptrFromInt(addr) {
+            Some(p) -> { let _ = c_munmap(p, len); () },
+            None -> (),
+        }
+    } else ();
+    c_free(ctrl)
+}
+
+def makeMmapCtrl(mappedPtr: Ptr, fileLen: Int): Result ForeignPtr NumErr =
+    match c_malloc(16) {
+        None -> {
+            let _ = c_munmap(mappedPtr, fileLen);
+            Err(IoError("openNpz: out of memory allocating archive control block"))
+        },
+        Some(ctrl) -> {
+            writeI64Le(ctrl, 0, toInt(mappedPtr));
+            writeI64Le(ctrl, 8, fileLen);
+            let finPtr = fnPtrRaw(fnPtrTyped(npzMmapCtrlFinalize));
+            // Account for the 16-byte heap control block (not virtual file-backed mmap size)
+            // so rapid openNpz/closeNpz cycles do not trigger spurious major GC pressure.
+            Ok(foreignNew(ctrl, finPtr, 16))
+        },
+    }
+
+def closeMmapCtrl(ctrlFp: ForeignPtr): Void =
+    withForeign(ctrlFp, (ctrl) -> {
+        let addr = readI64Le(ctrl, 0);
+        let len = readI64Le(ctrl, 8);
+        if (addr != 0) {
+            writeI64Le(ctrl, 0, 0);
+            match ptrFromInt(addr) {
+                Some(p) -> { let _ = c_munmap(p, len); () },
+                None -> (),
+            }
+        } else ()
+    })
 
 // ============================================================================
 // Header Parsing (Pure Sidra, Accepts Single/Double Quotes & Strict Tuples)
@@ -171,7 +255,6 @@ def extractBoolAfter(hdr: String, keyName: String): Result Bool NumErr =
                 j <- @j + 1
             };
             let tok = strSlice(hdr, pos, @j);
-            // Skip trailing whitespace and verify proper dict delimiter (',' or '}')
             let k = cell @j;
             while (@k < n && (strByteAt(hdr, @k) == 32 || strByteAt(hdr, @k) == 9)) {
                 k <- @k + 1
@@ -244,45 +327,31 @@ def extractShapeAfter(hdr: String, keyName: String): Result (List Int) NumErr =
         },
     }
 
-def parseHeaderFromMmap(mm: Mmap): Result NpyHeader NumErr = {
-    let totalLen = mmapLen(mm);
-    if (totalLen < intToI64(10)) Err(InvalidNpy("file too short to be .npy"))
+def parseNpyFromMem(bufPtr: Ptr, totalLen: Int): Result NpyHeader NumErr = {
+    if (totalLen < 10) Err(InvalidNpy("file/member too short to be .npy"))
     else {
-        let b0 = mmapByteAt64(mm, intToI64(0));
-        let b1 = mmapByteAt64(mm, intToI64(1));
-        let b2 = mmapByteAt64(mm, intToI64(2));
-        let b3 = mmapByteAt64(mm, intToI64(3));
-        let b4 = mmapByteAt64(mm, intToI64(4));
-        let b5 = mmapByteAt64(mm, intToI64(5));
+        let b0 = byteAt(bufPtr, 0);
+        let b1 = byteAt(bufPtr, 1);
+        let b2 = byteAt(bufPtr, 2);
+        let b3 = byteAt(bufPtr, 3);
+        let b4 = byteAt(bufPtr, 4);
+        let b5 = byteAt(bufPtr, 5);
         if (b0 != 147 || b1 != 78 || b2 != 85 || b3 != 77 || b4 != 80 || b5 != 89) {
             Err(InvalidNpy("bad .npy magic bytes"))
         } else {
-            let major = mmapByteAt64(mm, intToI64(6));
-            let minor = mmapByteAt64(mm, intToI64(7));
+            let major = byteAt(bufPtr, 6);
+            let minor = byteAt(bufPtr, 7);
             if (minor != 0 || (major != 1 && major != 2)) {
                 Err(InvalidNpy("unsupported .npy version " + intToStr(major) + "." + intToStr(minor)))
             } else {
                 let (hdrStart, hdrLen) =
-                    if (major == 1) {
-                        let lo = mmapByteAt64(mm, intToI64(8));
-                        let hi = mmapByteAt64(mm, intToI64(9));
-                        (intToI64(10), intToI64(lo + hi * 256))
-                    } else {
-                        if (totalLen < intToI64(12)) (intToI64(-1), intToI64(0))
-                        else {
-                            let b8 = intToI64(mmapByteAt64(mm, intToI64(8)));
-                            let b9 = intToI64(mmapByteAt64(mm, intToI64(9)));
-                            let b10 = intToI64(mmapByteAt64(mm, intToI64(10)));
-                            let b11 = intToI64(mmapByteAt64(mm, intToI64(11)));
-                            (intToI64(12), b8 + b9 * intToI64(256) + b10 * intToI64(65536) + b11 * intToI64(16777216))
-                        }
-                    };
-                if (hdrStart < intToI64(0)) {
-                    Err(InvalidNpy("truncated .npy v2 header prefix"))
-                } else if (hdrLen > intToI64(i32MaxVal()) || hdrLen > totalLen - hdrStart) {
+                    if (major == 1) (10, readU16Le(bufPtr, 8))
+                    else if (totalLen < 12) (-1, 0)
+                    else (12, readU32Le(bufPtr, 8));
+                if (hdrStart < 0 || hdrLen > i32MaxVal() || hdrLen > totalLen - hdrStart) {
                     Err(InvalidNpy("truncated or oversized .npy header"))
                 } else {
-                    let hdrStr = mmapSliceToString(mm, hdrStart, hdrLen);
+                    let hdrStr = sliceToString(offset(bufPtr, hdrStart), hdrLen);
                     let descrStr = extractQuotedAfter(hdrStr, "descr")?;
                     let dt = parseDescr(descrStr)?;
                     let fortran = extractBoolAfter(hdrStr, "fortran_order")?;
@@ -301,43 +370,71 @@ def parseHeaderFromMmap(mm: Mmap): Result NpyHeader NumErr = {
     }
 }
 
-/// Inspect a `.npy` file's header (dtype, shape, layout) without copying its payload.
-pub def inspectNpy(path: String): Result NpyHeader NumErr =
-    match withMmap(path, (mm) -> parseHeaderFromMmap(mm)) {
-        Err(msg) -> Err(IoError(msg)),
-        Ok(res) -> res,
+// Probe total `.npy` header byte length (`hdrStart + hdrLen`) from prefix bytes.
+// Returns `-1` if more bytes are needed, `-2` if magic/version is invalid.
+def probeNpyHeaderTotalLen(bufPtr: Ptr, filled: Int): Int =
+    if (filled < 10) -1
+    else if (byteAt(bufPtr, 0) != 147 || byteAt(bufPtr, 1) != 78 || byteAt(bufPtr, 2) != 85 ||
+             byteAt(bufPtr, 3) != 77 || byteAt(bufPtr, 4) != 80 || byteAt(bufPtr, 5) != 89) -2
+    else {
+        let major = byteAt(bufPtr, 6);
+        let minor = byteAt(bufPtr, 7);
+        if (major == 1 && minor == 0) 10 + readU16Le(bufPtr, 8)
+        else if (major == 2 && minor == 0) {
+            if (filled < 12) -1 else 12 + readU32Le(bufPtr, 8)
+        } else -2
     }
 
+/// Inspect a `.npy` file's header (dtype, shape, layout) without copying its payload.
+pub def inspectNpy(path: String): Result NpyHeader NumErr =
+    withMappedFile(path, (ptrOpt, fileLen) -> match ptrOpt {
+        None -> Err(InvalidNpy("file too short to be .npy")),
+        Some(p) -> parseNpyFromMem(p, fileLen),
+    })
+
 // ============================================================================
-// Typed `.npy` Reader & Writer (64-bit Offset Safe)
+// Typed `.npy` Reader, Writer & Zero-Boxing Conversion Helpers
 // ============================================================================
 
-def computeColMajorStrides(sh: ImmArray Int): ImmArray Int64 = {
+def computeColMajorStrides(sh: ImmArray Int): ImmArray Int = {
     let r = immArrayLen(sh);
-    let colStMut = arrayNew(r, intToI64(1));
-    let cs = cell intToI64(1);
+    let colStMut = arrayNew(r, 1);
+    let cs = cell 1;
     let k = cell 0;
     while (@k < r) {
         arraySet(colStMut, @k, @cs);
-        cs <- @cs * intToI64(immArrayGet(sh, @k));
+        cs <- @cs * immArrayGet(sh, @k);
         k <- @k + 1
     };
     arrayFreeze(colStMut)
 }
 
-def (NpyCodec a) => wrapLoadedBuffer(
-    out: MutNdArray a,
+def wrapMallocAsNdArray(
+    rawPtr: Ptr,
+    allocBytes: Int,
     sh: ImmArray Int,
-    n: Int64,
+    n: Int,
     es: Int,
     fortranOrder: Bool
-): NdArray a =
-    if (!fortranOrder || immArrayLen(sh) <= 1 || n == intToI64(0)) unsafeFreeze(out)
-    else {
+): NdArray a = {
+    let freeFn = fnPtrRaw(fnPtrTyped(c_free));
+    let fp = foreignNew(rawPtr, freeFn, allocBytes);
+    if (!fortranOrder || immArrayLen(sh) <= 1 || n == 0) {
+        let (st, _) = computeRowMajorStrides(sh);
+        NdArrayRepr {
+            buf: fp,
+            offset: 0,
+            shape: sh,
+            strides: st,
+            numel: n,
+            elemSize: es,
+            contiguous: true,
+        }
+    } else {
         let colSt = computeColMajorStrides(sh);
         NdArrayRepr {
-            buf: out.buf,
-            offset: intToI64(0),
+            buf: fp,
+            offset: 0,
             shape: sh,
             strides: colSt,
             numel: n,
@@ -345,40 +442,466 @@ def (NpyCodec a) => wrapLoadedBuffer(
             contiguous: isRowMajorStrides(sh, colSt),
         }
     }
+}
 
-/// Load a `.npy` file into a statically-typed `NdArray a`.
-/// Uses bulk `memcpy` for C-order and zero-transpose column-major strides for Fortran-order
-/// (matching NumPy `np.load`). Fails with `DTypeMismatch` if the file's dtype does not match `a`.
-pub def (NpyCodec a) => loadNpy(path: String): Result (NdArray a) NumErr = {
+def readTypedElemAsF64(dt: DType, src: Ptr, elemIdx: Int): Float = match dt {
+    F64 -> readF64Le(src, elemIdx * 8),
+    F32 -> f32ToFloat(readF32Le(src, elemIdx * 4)),
+    I64 -> intToFloat(readI64Le(src, elemIdx * 8)),
+    I32 -> intToFloat(readI32Le(src, elemIdx * 4)),
+    Bool8 -> if (byteAt(src, elemIdx) != 0) 1.0 else 0.0,
+}
+
+def readTypedElemAsF32(dt: DType, src: Ptr, elemIdx: Int): Float32 = match dt {
+    F32 -> readF32Le(src, elemIdx * 4),
+    F64 -> floatToF32(readF64Le(src, elemIdx * 8)),
+    I64 -> intToF32(readI64Le(src, elemIdx * 8)),
+    I32 -> intToF32(readI32Le(src, elemIdx * 4)),
+    Bool8 -> if (byteAt(src, elemIdx) != 0) floatToF32(1.0) else floatToF32(0.0),
+}
+
+// Compute column-major element index corresponding to row-major flat index `flatIdx`.
+def rowFlatToColMajorIdx(sh: ImmArray Int, colSt: ImmArray Int, flatIdx: Int): Int = {
+    let r = immArrayLen(sh);
+    let rem = cell flatIdx;
+    let off = cell 0;
+    let k = cell (r - 1);
+    while (@k >= 0) {
+        let d = immArrayGet(sh, @k);
+        let coord = if (d > 0) @rem % d else 0;
+        rem <- if (d > 0) @rem / d else 0;
+        off <- @off + coord * immArrayGet(colSt, @k);
+        k <- @k - 1
+    };
+    @off
+}
+
+// Convert raw little-endian payload buffer (C-order or Fortran-order) of any supported
+// `.npy` DType into contiguous row-major `Float` (`f64`) at `dst`.
+def convertPayloadToF64Ptr(
+    dt: DType,
+    src: Ptr,
+    sh: ImmArray Int,
+    numel: Int,
+    fortranOrder: Bool,
+    dst: Ptr
+): Void = {
+    if (numel <= 0) ()
+    else if (!fortranOrder || immArrayLen(sh) <= 1) {
+        match dt {
+            F64 -> { let _ = c_memcpy_ptr(dst, src, numel * 8); () },
+            F32 -> f32ToF64Ptr(src, dst, numel),
+            I64 -> {
+                let i = cell 0;
+                while (@i < numel) {
+                    let k = @i;
+                    writeF64Le(dst, k * 8, intToFloat(readI64Le(src, k * 8)));
+                    i <- k + 1
+                }
+            },
+            I32 -> {
+                let i = cell 0;
+                while (@i < numel) {
+                    let k = @i;
+                    writeF64Le(dst, k * 8, intToFloat(readI32Le(src, k * 4)));
+                    i <- k + 1
+                }
+            },
+            Bool8 -> {
+                let i = cell 0;
+                while (@i < numel) {
+                    let k = @i;
+                    writeF64Le(dst, k * 8, if (byteAt(src, k) != 0) 1.0 else 0.0);
+                    i <- k + 1
+                }
+            },
+        }
+    } else if (immArrayLen(sh) == 2) {
+        let rows = immArrayGet(sh, 0);
+        let cols = immArrayGet(sh, 1);
+        let r = cell 0;
+        while (@r < rows) {
+            let rv = @r;
+            let dstRow = rv * cols;
+            let c = cell 0;
+            while (@c < cols) {
+                let cv = @c;
+                writeF64Le(dst, (dstRow + cv) * 8, readTypedElemAsF64(dt, src, cv * rows + rv));
+                c <- cv + 1
+            };
+            r <- rv + 1
+        }
+    } else {
+        let colSt = computeColMajorStrides(sh);
+        let i = cell 0;
+        while (@i < numel) {
+            let k = @i;
+            let srcIdx = rowFlatToColMajorIdx(sh, colSt, k);
+            writeF64Le(dst, k * 8, readTypedElemAsF64(dt, src, srcIdx));
+            i <- k + 1
+        }
+    }
+}
+
+// Convert raw little-endian payload buffer (C-order or Fortran-order) of any supported
+// `.npy` DType into contiguous row-major `Float32` (`f32`) at `dst`.
+def convertPayloadToF32Ptr(
+    dt: DType,
+    src: Ptr,
+    sh: ImmArray Int,
+    numel: Int,
+    fortranOrder: Bool,
+    dst: Ptr
+): Void = {
+    if (numel <= 0) ()
+    else if (!fortranOrder || immArrayLen(sh) <= 1) {
+        match dt {
+            F32 -> { let _ = c_memcpy_ptr(dst, src, numel * 4); () },
+            F64 -> f64ToF32Ptr(src, dst, numel),
+            I64 -> {
+                let i = cell 0;
+                while (@i < numel) {
+                    let k = @i;
+                    writeF32Le(dst, k * 4, intToF32(readI64Le(src, k * 8)));
+                    i <- k + 1
+                }
+            },
+            I32 -> {
+                let i = cell 0;
+                while (@i < numel) {
+                    let k = @i;
+                    writeF32Le(dst, k * 4, intToF32(readI32Le(src, k * 4)));
+                    i <- k + 1
+                }
+            },
+            Bool8 -> {
+                let i = cell 0;
+                while (@i < numel) {
+                    let k = @i;
+                    writeF32Le(dst, k * 4, if (byteAt(src, k) != 0) floatToF32(1.0) else floatToF32(0.0));
+                    i <- k + 1
+                }
+            },
+        }
+    } else if (immArrayLen(sh) == 2) {
+        let rows = immArrayGet(sh, 0);
+        let cols = immArrayGet(sh, 1);
+        let r = cell 0;
+        while (@r < rows) {
+            let rv = @r;
+            let dstRow = rv * cols;
+            let c = cell 0;
+            while (@c < cols) {
+                let cv = @c;
+                writeF32Le(dst, (dstRow + cv) * 4, readTypedElemAsF32(dt, src, cv * rows + rv));
+                c <- cv + 1
+            };
+            r <- rv + 1
+        }
+    } else {
+        let colSt = computeColMajorStrides(sh);
+        let i = cell 0;
+        while (@i < numel) {
+            let k = @i;
+            let srcIdx = rowFlatToColMajorIdx(sh, colSt, k);
+            writeF32Le(dst, k * 4, readTypedElemAsF32(dt, src, srcIdx));
+            i <- k + 1
+        }
+    }
+}
+
+def (NpyCodec a) => decodeNpyFromMem(bufPtr: Ptr, totalLen: Int): Result (NdArray a) NumErr = {
     let z: a = scalarZero();
     let expectedDt = npyDType(z);
     let es = scalarBytes(z);
-    match withMmap(path, (mm) -> {
-        let hdr = parseHeaderFromMmap(mm)?;
-        if (hdr.dtype != expectedDt) {
-            Err(DTypeMismatch { expected: expectedDt, actual: hdr.dtype })
+    let hdr = parseNpyFromMem(bufPtr, totalLen)?;
+    if (hdr.dtype != expectedDt) {
+        Err(DTypeMismatch { expected: expectedDt, actual: hdr.dtype })
+    } else {
+        let (sh, _st, n) = validateShape(hdr.shape)?;
+        let needBytes = checkedByteSize(n, es)?;
+        let availBytes = totalLen - hdr.dataOffset;
+        if (needBytes > availBytes) {
+            Err(InvalidNpy("truncated .npy payload"))
         } else {
-            let (sh, _st, n) = validateShape(hdr.shape)?;
-            let needBytes = checkedByteSize(n, es)?;
-            let availBytes = mmapLen(mm) - hdr.dataOffset;
-            if (needBytes > availBytes) {
-                Err(InvalidNpy("truncated .npy payload"))
-            } else {
-                let out: MutNdArray a = mutUninitShape(sh)?;
-                if (needBytes > intToI64(0)) {
-                    let bs = mmapReadBytes(mm, hdr.dataOffset, needBytes);
-                    bytesWithPtr(bs, (sp, _) -> withForeignPtr(out.buf, (pd) -> {
-                        copyBytes(pd, 0, sp, 0, needBytes)
-                    }))
-                } else ();
-                Ok(wrapLoadedBuffer(out, sh, n, es, hdr.fortranOrder))
+            let allocSz = if (needBytes > 0) needBytes else 8;
+            match c_malloc(allocSz) {
+                None -> Err(IoError("loadNpy: out of memory allocating array buffer")),
+                Some(rawDst) -> {
+                    if (needBytes > 0) {
+                        let _ = c_memcpy_ptr(rawDst, offset(bufPtr, hdr.dataOffset), needBytes);
+                        ()
+                    } else ();
+                    Ok(wrapMallocAsNdArray(rawDst, allocSz, sh, n, es, hdr.fortranOrder))
+                },
             }
         }
-    }) {
-        Err(msg) -> Err(IoError(msg)),
-        Ok(res) -> res,
     }
 }
+
+/// Load a `.npy` file into a statically-typed `NdArray a` via direct zero-copy `mmap`
+/// and a single `memcpy` into the output buffer (no intermediate `Bytes` copy).
+/// Preserves zero-transpose column-major strides for Fortran-order files.
+pub def (NpyCodec a) => loadNpy(path: String): Result (NdArray a) NumErr =
+    withMappedFile(path, (ptrOpt, fileLen) -> match ptrOpt {
+        None -> Err(InvalidNpy("file too short to be .npy")),
+        Some(p) -> decodeNpyFromMem(p, fileLen),
+    })
+
+/// Load a `.npy` file directly into caller-owned contiguous `Float` (`f64`) memory `dst`
+/// (`dstCapacity` in elements), converting any supported dtype and Fortran layout into
+/// C-order in a single zero-boxing pass. Returns the parsed `NpyHeader`.
+/// On `Err`, contents of `dst` are unspecified.
+pub def npyReadToF64Ptr(path: String, dst: Ptr, dstCapacity: Int): Result NpyHeader NumErr =
+    withMappedFile(path, (ptrOpt, fileLen) -> match ptrOpt {
+        None -> Err(InvalidNpy("file too short to be .npy")),
+        Some(p) -> {
+            let hdr = parseNpyFromMem(p, fileLen)?;
+            let (sh, _st, numel) = validateShape(hdr.shape)?;
+            let needBytes = checkedByteSize(numel, dtypeBytes(hdr.dtype))?;
+            if (needBytes > fileLen - hdr.dataOffset) {
+                Err(InvalidNpy("truncated .npy payload"))
+            } else if (dstCapacity < numel) {
+                Err(CapacityOverflow("npyReadToF64Ptr: destination capacity too small"))
+            } else {
+                convertPayloadToF64Ptr(hdr.dtype, offset(p, hdr.dataOffset), sh, numel, hdr.fortranOrder, dst);
+                Ok(hdr)
+            }
+        },
+    })
+
+/// Load a `.npy` file directly into caller-owned contiguous `Float32` (`f32`) memory `dst`
+/// (`dstCapacity` in elements), converting any supported dtype (with direct single-rounding
+/// `Int64 -> Float32`) and Fortran layout into C-order in a single zero-boxing pass.
+/// Returns the parsed `NpyHeader`. On `Err`, contents of `dst` are unspecified.
+pub def npyReadToF32Ptr(path: String, dst: Ptr, dstCapacity: Int): Result NpyHeader NumErr =
+    withMappedFile(path, (ptrOpt, fileLen) -> match ptrOpt {
+        None -> Err(InvalidNpy("file too short to be .npy")),
+        Some(p) -> {
+            let hdr = parseNpyFromMem(p, fileLen)?;
+            let (sh, _st, numel) = validateShape(hdr.shape)?;
+            let needBytes = checkedByteSize(numel, dtypeBytes(hdr.dtype))?;
+            if (needBytes > fileLen - hdr.dataOffset) {
+                Err(InvalidNpy("truncated .npy payload"))
+            } else if (dstCapacity < numel) {
+                Err(CapacityOverflow("npyReadToF32Ptr: destination capacity too small"))
+            } else {
+                convertPayloadToF32Ptr(hdr.dtype, offset(p, hdr.dataOffset), sh, numel, hdr.fortranOrder, dst);
+                Ok(hdr)
+            }
+        },
+    })
+
+// ============================================================================
+// Zero-Boxing Bulk `NdArray` -> Raw `Ptr` Copy Primitives
+// ============================================================================
+
+/// Zero-boxing bulk copy of a 2D `NdArray a` (C-order or strided/Fortran-order) into
+/// row-major `Float` (`f64`) memory at `dst` with row stride `dstRowStride` (in `Float`
+/// elements, `>= cols`).
+/// Preconditions: `dst` must not overlap `arr`'s backing storage, and for non-empty
+/// `[rows, cols]` arrays `dst` must have capacity for at least
+/// `(rows - 1) * dstRowStride + cols` `Float` elements.
+pub def (Scalar a) => npyCopy2dToF64Ptr(arr: NdArray a, dst: Ptr, dstRowStride: Int): Result Void NumErr = {
+    if (immArrayLen(arr.shape) != 2) {
+        Err(RankMismatch { expected: 2, actual: immArrayLen(arr.shape) })
+    } else {
+        let rows = immArrayGet(arr.shape, 0);
+        let cols = immArrayGet(arr.shape, 1);
+        if (dstRowStride < cols) {
+            Err(InvalidArgument("npyCopy2dToF64Ptr: dstRowStride < cols"))
+        } else if (rows == 0 || cols == 0) {
+            Ok(())
+        } else {
+            let rs = immArrayGet(arr.strides, 0);
+            let cs = immArrayGet(arr.strides, 1);
+            let es = arr.elemSize;
+            let baseOff = arr.offset;
+            withForeign(arr.buf, (ps) -> {
+                if (arr.contiguous && dstRowStride == cols) {
+                    let n = rows * cols;
+                    let i = cell 0;
+                    while (@i < n) {
+                        let k = @i;
+                        let v: a = scalarReadLe(ps, (baseOff + k) * es);
+                        writeF64Le(dst, k * 8, scalarToFloat64(v));
+                        i <- k + 1
+                    }
+                } else if (cs == 1) {
+                    let r = cell 0;
+                    while (@r < rows) {
+                        let rv = @r;
+                        let srcRow = baseOff + rv * rs;
+                        let dstRow = rv * dstRowStride;
+                        let c = cell 0;
+                        while (@c < cols) {
+                            let cv = @c;
+                            let v: a = scalarReadLe(ps, (srcRow + cv) * es);
+                            writeF64Le(dst, (dstRow + cv) * 8, scalarToFloat64(v));
+                            c <- cv + 1
+                        };
+                        r <- rv + 1
+                    }
+                } else {
+                    let r = cell 0;
+                    while (@r < rows) {
+                        let rv = @r;
+                        let srcRow = baseOff + rv * rs;
+                        let dstRow = rv * dstRowStride;
+                        let c = cell 0;
+                        while (@c < cols) {
+                            let cv = @c;
+                            let v: a = scalarReadLe(ps, (srcRow + cv * cs) * es);
+                            writeF64Le(dst, (dstRow + cv) * 8, scalarToFloat64(v));
+                            c <- cv + 1
+                        };
+                        r <- rv + 1
+                    }
+                }
+            });
+            Ok(())
+        }
+    }
+}
+
+/// Zero-boxing bulk copy of a 2D `NdArray a` (C-order or strided/Fortran-order) into
+/// row-major `Float32` (`f32`) memory at `dst` with row stride `dstRowStride` (in `Float32`
+/// elements, `>= cols`). Uses `Scalar.scalarToFloat32` (direct single-rounding for `Int64`).
+/// Preconditions: `dst` must not overlap `arr`'s backing storage, and for non-empty
+/// `[rows, cols]` arrays `dst` must have capacity for at least
+/// `(rows - 1) * dstRowStride + cols` `Float32` elements.
+pub def (Scalar a) => npyCopy2dToF32Ptr(arr: NdArray a, dst: Ptr, dstRowStride: Int): Result Void NumErr = {
+    if (immArrayLen(arr.shape) != 2) {
+        Err(RankMismatch { expected: 2, actual: immArrayLen(arr.shape) })
+    } else {
+        let rows = immArrayGet(arr.shape, 0);
+        let cols = immArrayGet(arr.shape, 1);
+        if (dstRowStride < cols) {
+            Err(InvalidArgument("npyCopy2dToF32Ptr: dstRowStride < cols"))
+        } else if (rows == 0 || cols == 0) {
+            Ok(())
+        } else {
+            let rs = immArrayGet(arr.strides, 0);
+            let cs = immArrayGet(arr.strides, 1);
+            let es = arr.elemSize;
+            let baseOff = arr.offset;
+            withForeign(arr.buf, (ps) -> {
+                if (arr.contiguous && dstRowStride == cols) {
+                    let n = rows * cols;
+                    let i = cell 0;
+                    while (@i < n) {
+                        let k = @i;
+                        let v: a = scalarReadLe(ps, (baseOff + k) * es);
+                        writeF32Le(dst, k * 4, scalarToFloat32(v));
+                        i <- k + 1
+                    }
+                } else if (cs == 1) {
+                    let r = cell 0;
+                    while (@r < rows) {
+                        let rv = @r;
+                        let srcRow = baseOff + rv * rs;
+                        let dstRow = rv * dstRowStride;
+                        let c = cell 0;
+                        while (@c < cols) {
+                            let cv = @c;
+                            let v: a = scalarReadLe(ps, (srcRow + cv) * es);
+                            writeF32Le(dst, (dstRow + cv) * 4, scalarToFloat32(v));
+                            c <- cv + 1
+                        };
+                        r <- rv + 1
+                    }
+                } else {
+                    let r = cell 0;
+                    while (@r < rows) {
+                        let rv = @r;
+                        let srcRow = baseOff + rv * rs;
+                        let dstRow = rv * dstRowStride;
+                        let c = cell 0;
+                        while (@c < cols) {
+                            let cv = @c;
+                            let v: a = scalarReadLe(ps, (srcRow + cv * cs) * es);
+                            writeF32Le(dst, (dstRow + cv) * 4, scalarToFloat32(v));
+                            c <- cv + 1
+                        };
+                        r <- rv + 1
+                    }
+                }
+            });
+            Ok(())
+        }
+    }
+}
+
+/// Zero-boxing flat logical copy of any-rank `NdArray a` into contiguous `Float` (`f64`)
+/// memory at `dst` (validating `dstCapacity >= size(arr)` in `Float` elements).
+/// Precondition: `dst` must not overlap `arr`'s backing storage.
+pub def (Scalar a) => npyCopyToF64Ptr(arr: NdArray a, dst: Ptr, dstCapacity: Int): Result Void NumErr = {
+    let n = arr.numel;
+    if (dstCapacity < n) Err(CapacityOverflow("npyCopyToF64Ptr: destination capacity too small"))
+    else if (n == 0) Ok(())
+    else {
+        let es = arr.elemSize;
+        withForeign(arr.buf, (ps) -> {
+            if (arr.contiguous) {
+                let baseOff = arr.offset;
+                let i = cell 0;
+                while (@i < n) {
+                    let k = @i;
+                    let v: a = scalarReadLe(ps, (baseOff + k) * es);
+                    writeF64Le(dst, k * 8, scalarToFloat64(v));
+                    i <- k + 1
+                }
+            } else {
+                let i = cell 0;
+                while (@i < n) {
+                    let k = @i;
+                    let v: a = scalarReadLe(ps, logicalToElemOffset(arr, k) * es);
+                    writeF64Le(dst, k * 8, scalarToFloat64(v));
+                    i <- k + 1
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Zero-boxing flat logical copy of any-rank `NdArray a` into contiguous `Float32` (`f32`)
+/// memory at `dst` (validating `dstCapacity >= size(arr)` in `Float32` elements).
+/// Uses `Scalar.scalarToFloat32` (direct single-rounding for `Int64`).
+/// Precondition: `dst` must not overlap `arr`'s backing storage.
+pub def (Scalar a) => npyCopyToF32Ptr(arr: NdArray a, dst: Ptr, dstCapacity: Int): Result Void NumErr = {
+    let n = arr.numel;
+    if (dstCapacity < n) Err(CapacityOverflow("npyCopyToF32Ptr: destination capacity too small"))
+    else if (n == 0) Ok(())
+    else {
+        let es = arr.elemSize;
+        withForeign(arr.buf, (ps) -> {
+            if (arr.contiguous) {
+                let baseOff = arr.offset;
+                let i = cell 0;
+                while (@i < n) {
+                    let k = @i;
+                    let v: a = scalarReadLe(ps, (baseOff + k) * es);
+                    writeF32Le(dst, k * 4, scalarToFloat32(v));
+                    i <- k + 1
+                }
+            } else {
+                let i = cell 0;
+                while (@i < n) {
+                    let k = @i;
+                    let v: a = scalarReadLe(ps, logicalToElemOffset(arr, k) * es);
+                    writeF32Le(dst, k * 4, scalarToFloat32(v));
+                    i <- k + 1
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+// ============================================================================
+// `.npy` Writer
+// ============================================================================
 
 def formatShapeTuple(sh: ImmArray Int): String = {
     let r = immArrayLen(sh);
@@ -413,44 +936,44 @@ pub def (NpyCodec a) => saveNpy(path: String, a: NdArray a): Result Void NumErr 
     let pad = (64 - (baseLen % 64)) % 64;
     let hdrLen = dLen + pad + 1;
     let totalHdr = prefixLen + hdrLen;
-    let hdrBuf = allocRawBytesChecked(intToI64(totalHdr))?;
-    withForeignPtr(hdrBuf, (p) -> {
-        scopedPtrSetByte(p, 0, 147);
-        scopedPtrSetByte(p, 1, 78);
-        scopedPtrSetByte(p, 2, 85);
-        scopedPtrSetByte(p, 3, 77);
-        scopedPtrSetByte(p, 4, 80);
-        scopedPtrSetByte(p, 5, 89);
-        scopedPtrSetByte(p, 6, if (useV2) 2 else 1);
-        scopedPtrSetByte(p, 7, 0);
+    let hdrBuf = allocRawBytesChecked(totalHdr)?;
+    withForeign(hdrBuf, (p) -> {
+        setByte(p, 0, 147);
+        setByte(p, 1, 78);
+        setByte(p, 2, 85);
+        setByte(p, 3, 77);
+        setByte(p, 4, 80);
+        setByte(p, 5, 89);
+        setByte(p, 6, if (useV2) 2 else 1);
+        setByte(p, 7, 0);
         if (useV2) {
-            scopedPtrWriteI32Le(p, 8, hdrLen)
+            writeI32Le(p, 8, hdrLen)
         } else {
-            scopedPtrSetByte(p, 8, hdrLen & 255);
-            scopedPtrSetByte(p, 9, (hdrLen >> 8) & 255)
+            setByte(p, 8, hdrLen & 255);
+            setByte(p, 9, (hdrLen >> 8) & 255)
         };
         let i = cell 0;
         while (@i < dLen) {
-            scopedPtrSetByte(p, prefixLen + @i, strByteAt(rawDict, @i));
+            setByte(p, prefixLen + @i, strByteAt(rawDict, @i));
             i <- @i + 1
         };
         let j = cell 0;
         while (@j < pad) {
-            scopedPtrSetByte(p, prefixLen + dLen + @j, 32);
+            setByte(p, prefixLen + dLen + @j, 32);
             j <- @j + 1
         };
-        scopedPtrSetByte(p, prefixLen + dLen + pad, 10)
+        setByte(p, prefixLen + dLen + pad, 10)
     });
     match c_fopen(path, "wb") {
         None -> Err(IoError("saveNpy: failed to open " + path)),
         Some(fp) -> {
-            let wHdr = c_fwrite(hdrBuf, intToI64(1), intToI64(totalHdr), fp);
+            let wHdr = c_fwrite(hdrBuf, 1, totalHdr, fp);
             let payloadBytes = checkedByteSize(ca.numel, ca.elemSize)?;
             let wBody =
-                if (payloadBytes > intToI64(0)) c_fwrite(ca.buf, intToI64(1), payloadBytes, fp)
-                else intToI64(0);
+                if (payloadBytes > 0) c_fwrite(ca.buf, 1, payloadBytes, fp)
+                else 0;
             let closeRc = c_fclose(fp);
-            if (wHdr != intToI64(totalHdr) || wBody != payloadBytes || closeRc != 0) {
+            if (wHdr != totalHdr || wBody != payloadBytes || closeRc != 0) {
                 Err(IoError("saveNpy: write or flush failed for " + path))
             } else Ok(())
         },
@@ -458,66 +981,72 @@ pub def (NpyCodec a) => saveNpy(path: String, a: NdArray a): Result Void NumErr 
 }
 
 // ============================================================================
-// Pure-Sidra `.npz` (ZIP Archive of `.npy` Members) Reader (Stored + Deflate)
+// Pure-Sidra `.npz` (`NpzArchive` + Single-Pass Direct Streaming Deflate)
 // ============================================================================
 
 data ZipEntry {
     name: String,
     method: Int,
-    crc32: Int64,
-    compSize: Int64,
-    uncompSize: Int64,
-    lfhOff: Int64,
+    crc32: Int,
+    compSize: Int,
+    uncompSize: Int,
+    lfhOff: Int,
 }
 
-def readU16LeMmap(mm: Mmap, off: Int64): Int =
-    mmapByteAt64(mm, off) + mmapByteAt64(mm, off + intToI64(1)) * 256
-
-def readU32LeMmap(mm: Mmap, off: Int64): Int64 = {
-    let b0 = intToI64(mmapByteAt64(mm, off));
-    let b1 = intToI64(mmapByteAt64(mm, off + intToI64(1)));
-    let b2 = intToI64(mmapByteAt64(mm, off + intToI64(2)));
-    let b3 = intToI64(mmapByteAt64(mm, off + intToI64(3)));
-    b0 + b1 * intToI64(256) + b2 * intToI64(65536) + b3 * intToI64(16777216)
+/// Reusable handle to an open `.npz` archive holding a single read-only `mmap`
+/// and an O(1) hash-indexed ZIP Central Directory.
+///
+/// Prefer `withNpz(path, f)` for lexical RAII cleanup, or pair `openNpz(path)`
+/// with `closeNpz(arc)` (idempotent; GC finalization also unmaps if forgotten).
+pub opaque data NpzArchive {
+    NpzArchiveRepr {
+        path: String,
+        ctrl: ForeignPtr,
+        fileLen: Int,
+        cdOff: Int,
+        names: List String,
+        entries: Map String ZipEntry,
+        closed: Cell Bool,
+    },
 }
 
-def findZipEocd(mm: Mmap): Result Int64 NumErr = {
-    let total = mmapLen(mm);
-    if (total < intToI64(22)) Err(InvalidNpy("file too short to be .npz"))
+def u32MaxVal(): Int = (1 << 32) - 1
+
+def findZipEocdPtr(base: Ptr, total: Int): Result Int NumErr = {
+    if (total < 22) Err(InvalidNpy("file too short to be .npz"))
     else {
-        let minPos = if (total > intToI64(65557)) total - intToI64(65557) else intToI64(0);
-        let pos = cell (total - intToI64(22));
-        let found = cell intToI64(-1);
-        while (@pos >= minPos && @found < intToI64(0)) {
-            if (mmapByteAt64(mm, @pos) == 80 &&
-                mmapByteAt64(mm, @pos + intToI64(1)) == 75 &&
-                mmapByteAt64(mm, @pos + intToI64(2)) == 5 &&
-                mmapByteAt64(mm, @pos + intToI64(3)) == 6) {
-                let commLen = readU16LeMmap(mm, @pos + intToI64(20));
-                if (@pos + intToI64(22) + intToI64(commLen) == total) {
-                    found <- @pos
+        let minPos = if (total > 65557) total - 65557 else 0;
+        let pos = cell (total - 22);
+        let found = cell -1;
+        while (@pos >= minPos && @found < 0) {
+            let p = @pos;
+            if (byteAt(base, p) == 80 &&
+                byteAt(base, p + 1) == 75 &&
+                byteAt(base, p + 2) == 5 &&
+                byteAt(base, p + 3) == 6) {
+                let commLen = readU16Le(base, p + 20);
+                if (p + 22 + commLen == total) {
+                    found <- p
                 } else {
-                    pos <- @pos - intToI64(1)
+                    pos <- p - 1
                 }
             } else {
-                pos <- @pos - intToI64(1)
+                pos <- p - 1
             }
         };
-        if (@found < intToI64(0)) Err(InvalidNpy("missing valid ZIP EOCD signature in .npz"))
+        if (@found < 0) Err(InvalidNpy("missing valid ZIP EOCD signature in .npz"))
         else Ok(@found)
     }
 }
 
-def u32MaxVal(): Int64 = (intToI64(1) << 32) - intToI64(1)
-
-def parseZipCentralDir(mm: Mmap): Result (Int64, List ZipEntry) NumErr = {
-    let eocd = findZipEocd(mm)?;
-    let diskNo = readU16LeMmap(mm, eocd + intToI64(4));
-    let cdDisk = readU16LeMmap(mm, eocd + intToI64(6));
-    let nEntriesDisk = readU16LeMmap(mm, eocd + intToI64(8));
-    let nEntries = readU16LeMmap(mm, eocd + intToI64(10));
-    let cdSize = readU32LeMmap(mm, eocd + intToI64(12));
-    let cdOff = readU32LeMmap(mm, eocd + intToI64(16));
+def parseZipCentralDirPtr(base: Ptr, total: Int): Result (Int, List String, Map String ZipEntry) NumErr = {
+    let eocd = findZipEocdPtr(base, total)?;
+    let diskNo = readU16Le(base, eocd + 4);
+    let cdDisk = readU16Le(base, eocd + 6);
+    let nEntriesDisk = readU16Le(base, eocd + 8);
+    let nEntries = readU16Le(base, eocd + 10);
+    let cdSize = readU32Le(base, eocd + 12);
+    let cdOff = readU32Le(base, eocd + 16);
     let u32Max = u32MaxVal();
     if (diskNo != 0 || cdDisk != 0 || nEntriesDisk != nEntries) {
         Err(InvalidNpy("multi-disk ZIP archives are not supported"))
@@ -529,45 +1058,50 @@ def parseZipCentralDir(mm: Mmap): Result (Int64, List ZipEntry) NumErr = {
         let cdEnd = cdOff + cdSize;
         let cur = cell cdOff;
         let idx = cell 0;
-        let entries = cell Nil;
+        let names = cell Nil;
+        let tbl: Map String ZipEntry = mapWithCapacity(nEntries);
         let err = cell None;
         while (@idx < nEntries && match @err { None -> true, Some(_) -> false }) {
-            if (@cur + intToI64(46) > cdEnd) {
+            let c = @cur;
+            if (c + 46 > cdEnd) {
                 err <- Some(InvalidNpy("truncated ZIP central directory in .npz"))
-            } else if (mmapByteAt64(mm, @cur) != 80 || mmapByteAt64(mm, @cur + intToI64(1)) != 75 ||
-                       mmapByteAt64(mm, @cur + intToI64(2)) != 1 || mmapByteAt64(mm, @cur + intToI64(3)) != 2) {
+            } else if (byteAt(base, c) != 80 || byteAt(base, c + 1) != 75 ||
+                       byteAt(base, c + 2) != 1 || byteAt(base, c + 3) != 2) {
                 err <- Some(InvalidNpy("bad ZIP central directory signature in .npz"))
             } else {
-                let flags = readU16LeMmap(mm, @cur + intToI64(8));
-                let meth = readU16LeMmap(mm, @cur + intToI64(10));
-                let crc = readU32LeMmap(mm, @cur + intToI64(16));
-                let comp = readU32LeMmap(mm, @cur + intToI64(20));
-                let uncomp = readU32LeMmap(mm, @cur + intToI64(24));
-                let nameLen = readU16LeMmap(mm, @cur + intToI64(28));
-                let extraLen = readU16LeMmap(mm, @cur + intToI64(30));
-                let commLen = readU16LeMmap(mm, @cur + intToI64(32));
-                let diskStart = readU16LeMmap(mm, @cur + intToI64(34));
-                let lfh = readU32LeMmap(mm, @cur + intToI64(42));
-                let entrySize = intToI64(46) + intToI64(nameLen) + intToI64(extraLen) + intToI64(commLen);
+                let flags = readU16Le(base, c + 8);
+                let meth = readU16Le(base, c + 10);
+                let crc = readU32Le(base, c + 16);
+                let comp = readU32Le(base, c + 20);
+                let uncomp = readU32Le(base, c + 24);
+                let nameLen = readU16Le(base, c + 28);
+                let extraLen = readU16Le(base, c + 30);
+                let commLen = readU16Le(base, c + 32);
+                let diskStart = readU16Le(base, c + 34);
+                let lfh = readU32Le(base, c + 42);
+                let entrySize = 46 + nameLen + extraLen + commLen;
                 if ((flags & 1) != 0) {
                     err <- Some(InvalidNpy("encrypted ZIP members are not supported"))
                 } else if (diskStart != 0) {
                     err <- Some(InvalidNpy("multi-disk ZIP members are not supported"))
                 } else if (comp == u32Max || uncomp == u32Max || lfh == u32Max) {
                     err <- Some(InvalidNpy("ZIP64 member metadata is not supported"))
-                } else if (@cur + entrySize > cdEnd) {
+                } else if (c + entrySize > cdEnd) {
                     err <- Some(InvalidNpy("truncated ZIP entry in .npz"))
                 } else {
-                    let nm = mmapSliceToString(mm, @cur + intToI64(46), nameLen);
-                    entries <- Cons(ZipEntry {
+                    let nm = sliceToString(offset(base, c + 46), nameLen);
+                    let entry = ZipEntry {
                         name: nm,
                         method: meth,
                         crc32: crc,
                         compSize: comp,
                         uncompSize: uncomp,
                         lfhOff: lfh,
-                    }, @entries);
-                    cur <- @cur + entrySize;
+                    };
+                    names <- Cons(nm, @names);
+                    // Insert in central-directory order so on duplicates the last entry wins (matching NumPy).
+                    mapInsert(tbl, nm, entry);
+                    cur <- c + entrySize;
                     idx <- @idx + 1
                 }
             }
@@ -576,332 +1110,886 @@ def parseZipCentralDir(mm: Mmap): Result (Int64, List ZipEntry) NumErr = {
             Some(e) -> Err(e),
             None ->
                 if (@cur != cdEnd) Err(InvalidNpy("trailing unparsed bytes in ZIP central directory"))
-                else Ok((cdOff, listRev(@entries))),
+                else Ok((cdOff, listRev(@names), tbl)),
         }
     }
 }
 
-/// List all member names inside a `.npz` archive (e.g. `["a.npy", "b.npy"]`).
-pub def listNpz(path: String): Result (List String) NumErr =
-    match withMmap(path, (mm) -> {
-        let (_, entries) = parseZipCentralDir(mm)?;
-        let acc = cell Nil;
-        let cur = cell entries;
-        while (match @cur { Cons(_, _) -> true, Nil -> false }) {
-            match @cur {
-                Cons(e, rest) -> {
-                    acc <- Cons(e.name, @acc);
-                    cur <- rest
-                },
-                Nil -> (),
-            }
-        };
-        Ok(listRev(@acc))
-    }) {
-        Err(msg) -> Err(IoError(msg)),
-        Ok(res) -> res,
-    }
+def memEqualsStr(p: Ptr, off: Int, s: String): Bool = {
+    let n = strLen(s);
+    let ok = cell true;
+    let i = cell 0;
+    while (@i < n && @ok) {
+        if (byteAt(p, off + @i) != strByteAt(s, @i)) ok <- false else ();
+        i <- @i + 1
+    };
+    @ok
+}
 
-def verifyCrc32(bufPtr: Ptr, byteLen: Int64, expectedCrc: Int64): Result Void NumErr = {
+def validateLocalHeader(base: Ptr, cdOff: Int, e: ZipEntry): Result Int NumErr = {
+    let lfh = e.lfhOff;
+    if (lfh + 30 > cdOff) Err(InvalidNpy("loadNpz: truncated local file header"))
+    else if (byteAt(base, lfh) != 80 || byteAt(base, lfh + 1) != 75 ||
+             byteAt(base, lfh + 2) != 3 || byteAt(base, lfh + 3) != 4) {
+        Err(InvalidNpy("loadNpz: bad ZIP local file header signature"))
+    } else {
+        let lFlags = readU16Le(base, lfh + 6);
+        let lMethod = readU16Le(base, lfh + 8);
+        let lNameLen = readU16Le(base, lfh + 26);
+        let lExtraLen = readU16Le(base, lfh + 28);
+        let nameEnd = lfh + 30 + lNameLen;
+        let dataPos = nameEnd + lExtraLen;
+        if ((lFlags & 1) != 0) {
+            Err(InvalidNpy("loadNpz: encrypted local member is not supported"))
+        } else if (lMethod != e.method) {
+            Err(InvalidNpy("loadNpz: local header method does not match central directory"))
+        } else if (nameEnd > cdOff || dataPos > cdOff || e.compSize > cdOff - dataPos) {
+            Err(InvalidNpy("loadNpz: local member exceeds central directory boundary"))
+        } else if (lNameLen != strLen(e.name) || !memEqualsStr(base, lfh + 30, e.name)) {
+            Err(InvalidNpy("loadNpz: local header filename does not match central directory"))
+        } else {
+            Ok(dataPos)
+        }
+    }
+}
+
+def crc32Chunked(initCrc: Int, bufPtr: Ptr, byteLen: Int): Int = {
     let mask = u32MaxVal();
-    let crc = cell intToI64(0);
-    let off = cell intToI64(0);
-    let chunkMax = intToI64(1073741824); // 1 GiB chunks for 32-bit zlib len
+    let crc = cell (initCrc & mask);
+    let off = cell 0;
+    let chunkMax = 1073741824; // 1 GiB chunks for 32-bit zlib len
     while (@off < byteLen) {
         let rem = byteLen - @off;
         let step = if (rem > chunkMax) chunkMax else rem;
-        crc <- c_crc32(@crc, ptrOffset64(bufPtr, @off), i64ToInt(step)) & mask;
+        crc <- c_crc32(@crc, offset(bufPtr, @off), step) & mask;
         off <- @off + step
     };
-    if (@crc == (expectedCrc & mask)) Ok(())
+    @crc
+}
+
+def verifyCrc32(bufPtr: Ptr, byteLen: Int, expectedCrc: Int): Result Void NumErr = {
+    let mask = u32MaxVal();
+    let actual = crc32Chunked(0, bufPtr, byteLen);
+    if (actual == (expectedCrc & mask)) Ok(())
     else Err(InvalidNpy("loadNpz: CRC-32 mismatch (corrupted .npz member)"))
 }
 
-def decompressRawDeflateToPtr(srcPtr: Ptr, compSize: Int64, uncompSize: Int64): Result Ptr NumErr = {
-    if (compSize < intToI64(0) || uncompSize < intToI64(0) ||
-        compSize > intToI64(i32MaxVal()) || uncompSize > intToI64(i32MaxVal())) {
-        Err(CapacityOverflow("loadNpz: compressed/uncompressed member exceeds 2 GiB single-chunk deflate limit"))
-    } else {
-        let allocSz = if (uncompSize > intToI64(0)) uncompSize else intToI64(8);
-        match c_malloc(allocSz) {
-            None -> Err(IoError("loadNpz: out of memory allocating inflate buffer")),
-            Some(outPtr) -> {
-                let (rc, availInEnd, totalOutEnd) = withAlloca(112, (strm) -> {
-                    let z = cell 0;
-                    while (@z < 112) {
-                        scopedPtrSetByte(strm, @z, 0);
-                        z <- @z + 1
-                    };
-                    // LP64 z_stream layout: next_in@0 (8B), avail_in@8 (4B), next_out@24 (8B), avail_out@32 (4B), total_out@40 (8B)
-                    scopedPtrWriteI64Le(strm, intToI64(0), ptrToInt(srcPtr));
-                    scopedPtrWriteI32Le(strm, 8, i64ToInt(compSize));
-                    scopedPtrWriteI64Le(strm, intToI64(24), ptrToInt(outPtr));
-                    scopedPtrWriteI32Le(strm, 32, i64ToInt(uncompSize));
-                    let initRc = c_inflateInit2(strm, -15, c_zlibVersion(), 112);
-                    if (initRc != 0) (initRc, -1, intToI64(-1))
-                    else {
-                        let infRc = c_inflate(strm, 4); // Z_FINISH = 4
-                        let aIn = scopedPtrReadI32Le(strm, 8);
-                        let tOut = scopedPtrReadI64Le(strm, intToI64(40));
-                        let _ = c_inflateEnd(strm);
-                        (infRc, aIn, tOut)
-                    }
-                });
-                // Z_STREAM_END == 1, full input consumed, exact uncompressed size produced
-                if (rc == 1 && availInEnd == 0 && totalOutEnd == uncompSize) Ok(outPtr)
-                else {
-                    c_free(outPtr);
-                    Err(InvalidNpy("loadNpz: zlib raw deflate failed or size mismatch (rc=" + intToStr(rc) + ")"))
-                }
-            },
-        }
-    }
+// ============================================================================
+// Single-Pass Streaming Zlib Raw Deflate Engine (Zero Compressed Copy)
+// ============================================================================
+
+def initRawInflateStream(strm: ScopedPtr): Int = {
+    let z = cell 0;
+    while (@z < 112) {
+        setByte(strm, @z, 0);
+        z <- @z + 1
+    };
+    c_inflateInit2(strm, -15, c_zlibVersion(), 112)
 }
 
-def parseNpyFromMem(bufPtr: Ptr, totalLen: Int64): Result NpyHeader NumErr = {
-    if (totalLen < intToI64(10)) Err(InvalidNpy("member too short to be .npy"))
-    else {
-        let b0 = ptrByteAt(bufPtr, 0);
-        let b1 = ptrByteAt(bufPtr, 1);
-        let b2 = ptrByteAt(bufPtr, 2);
-        let b3 = ptrByteAt(bufPtr, 3);
-        let b4 = ptrByteAt(bufPtr, 4);
-        let b5 = ptrByteAt(bufPtr, 5);
-        if (b0 != 147 || b1 != 78 || b2 != 85 || b3 != 77 || b4 != 80 || b5 != 89) {
-            Err(InvalidNpy("bad .npy magic bytes inside .npz"))
+// Inflate into `dst[0 .. wantBytes)` from `srcPtr[0 .. compSize)`, updating `inOff`,
+// `totalOut`, `streamDone`. Returns `(producedBytes, lastRc)`.
+def inflateChunkIntoPtr(
+    strm: ScopedPtr,
+    srcPtr: Ptr,
+    compSize: Int,
+    inOff: Cell Int,
+    totalOut: Cell Int,
+    streamDone: Cell Bool,
+    dstPtr: Ptr,
+    wantBytes: Int,
+    finishHint: Bool
+): (Int, Int) = {
+    let chunkMax = 1073741824;
+    let written = cell 0;
+    let lastRc = cell 0;
+    let stop = cell false;
+    while (@written < wantBytes && !@streamDone && !@stop) {
+        let curAvailIn = readU32Le(strm, 8);
+        if (curAvailIn == 0 && @inOff < compSize) {
+            let remIn = compSize - @inOff;
+            let stepIn = if (remIn > chunkMax) chunkMax else remIn;
+            writeI64Le(strm, 0, toInt(offset(srcPtr, @inOff)));
+            writeU32Le(strm, 8, stepIn);
+            inOff <- @inOff + stepIn
+        } else ();
+        let remOut = wantBytes - @written;
+        let stepOut = if (remOut > chunkMax) chunkMax else remOut;
+        writeI64Le(strm, 24, toInt(offset(dstPtr, @written)));
+        writeU32Le(strm, 32, stepOut);
+        let flush = if (finishHint && stepOut == remOut && @inOff == compSize) 4 else 0;
+        let rc = c_inflate(strm, flush);
+        let availOutAfter = readU32Le(strm, 32);
+        let prod = stepOut - availOutAfter;
+        written <- @written + prod;
+        totalOut <- @totalOut + prod;
+        lastRc <- rc;
+        if (rc == 1) { // Z_STREAM_END
+            streamDone <- true
+        } else if (rc == 0 || rc == -5) { // Z_OK or Z_BUF_ERROR
+            if (prod == 0 && readU32Le(strm, 8) == 0 && @inOff >= compSize) {
+                stop <- true
+            } else ()
         } else {
-            let major = ptrByteAt(bufPtr, 6);
-            let minor = ptrByteAt(bufPtr, 7);
-            if (minor != 0 || (major != 1 && major != 2)) {
-                Err(InvalidNpy("unsupported .npy version " + intToStr(major) + "." + intToStr(minor)))
-            } else {
-                let (hdrStart, hdrLen) =
-                    if (major == 1) {
-                        (intToI64(10), intToI64(ptrByteAt(bufPtr, 8) + ptrByteAt(bufPtr, 9) * 256))
-                    } else {
-                        if (totalLen < intToI64(12)) (intToI64(-1), intToI64(0))
-                        else {
-                            let b8 = intToI64(ptrByteAt(bufPtr, 8));
-                            let b9 = intToI64(ptrByteAt(bufPtr, 9));
-                            let b10 = intToI64(ptrByteAt(bufPtr, 10));
-                            let b11 = intToI64(ptrByteAt(bufPtr, 11));
-                            (intToI64(12), b8 + b9 * intToI64(256) + b10 * intToI64(65536) + b11 * intToI64(16777216))
-                        }
-                    };
-                if (hdrStart < intToI64(0) || hdrLen > intToI64(i32MaxVal()) || hdrLen > totalLen - hdrStart) {
-                    Err(InvalidNpy("truncated or oversized .npy header inside .npz"))
-                } else {
-                    let hdrStr = ptrSliceToString(ptrOffset64(bufPtr, hdrStart), i64ToInt(hdrLen));
-                    let descrStr = extractQuotedAfter(hdrStr, "descr")?;
-                    let dt = parseDescr(descrStr)?;
-                    let fortran = extractBoolAfter(hdrStr, "fortran_order")?;
-                    let shape = extractShapeAfter(hdrStr, "shape")?;
-                    Ok(NpyHeader {
-                        major: major,
-                        minor: minor,
-                        dtype: dt,
-                        fortranOrder: fortran,
-                        shape: shape,
-                        dataOffset: hdrStart + hdrLen,
-                    })
-                }
+            stop <- true
+        }
+    };
+    (@written, @lastRc)
+}
+
+// Inflate just enough bytes from a raw deflate stream to parse the `.npy` header.
+// Does NOT touch the payload or copy the compressed stream.
+def inflateDeflateHeaderOnly(srcPtr: Ptr, compSize: Int, uncompSize: Int): Result NpyHeader NumErr =
+    withStack(112, (strm) -> {
+        let initRc = initRawInflateStream(strm);
+        if (initRc != 0) Err(InvalidNpy("inspectNpz: inflateInit2 failed (rc=" + intToStr(initRc) + ")"))
+        else {
+            let inOff = cell 0;
+            let totalOut = cell 0;
+            let streamDone = cell false;
+            let initCap = if (uncompSize < 256) (if (uncompSize > 0) uncompSize else 16) else 256;
+            match c_malloc(initCap) {
+                None -> {
+                    let _ = c_inflateEnd(strm);
+                    Err(IoError("inspectNpz: out of memory allocating header probe buffer"))
+                },
+                Some(buf0) -> {
+                    let hdrBuf = cell buf0;
+                    let hdrCap = cell initCap;
+                    let hdrFilled = cell 0;
+                    let (p0, rc0) = inflateChunkIntoPtr(strm, srcPtr, compSize, inOff, totalOut, streamDone, @hdrBuf, initCap, false);
+                    hdrFilled <- p0;
+                    let res =
+                        if (rc0 != 0 && rc0 != 1 && rc0 != -5) {
+                            Err(InvalidNpy("inspectNpz: zlib raw deflate header probe failed (rc=" + intToStr(rc0) + ")"))
+                        } else {
+                            let needLen = probeNpyHeaderTotalLen(@hdrBuf, @hdrFilled);
+                            if (needLen > @hdrFilled) {
+                                if (needLen > uncompSize || needLen > i32MaxVal()) {
+                                    Err(InvalidNpy("inspectNpz: truncated or oversized .npy header inside .npz"))
+                                } else {
+                                    match c_malloc(needLen) {
+                                        None -> Err(IoError("inspectNpz: out of memory growing header probe buffer")),
+                                        Some(buf1) -> {
+                                            if (@hdrFilled > 0) {
+                                                let _ = c_memcpy_ptr(buf1, @hdrBuf, @hdrFilled);
+                                                ()
+                                            } else ();
+                                            c_free(@hdrBuf);
+                                            hdrBuf <- buf1;
+                                            hdrCap <- needLen;
+                                            let (p1, rc1) = inflateChunkIntoPtr(
+                                                strm, srcPtr, compSize, inOff, totalOut, streamDone,
+                                                offset(buf1, @hdrFilled), needLen - @hdrFilled, false
+                                            );
+                                            hdrFilled <- @hdrFilled + p1;
+                                            if (rc1 != 0 && rc1 != 1 && rc1 != -5) {
+                                                Err(InvalidNpy("inspectNpz: zlib header continuation failed (rc=" + intToStr(rc1) + ")"))
+                                            } else {
+                                                parseNpyFromMem(@hdrBuf, @hdrFilled)
+                                            }
+                                        },
+                                    }
+                                }
+                            } else {
+                                parseNpyFromMem(@hdrBuf, @hdrFilled)
+                            }
+                        };
+                    c_free(@hdrBuf);
+                    let _ = c_inflateEnd(strm);
+                    res
+                },
             }
         }
-    }
-}
+    })
 
-def (NpyCodec a) => decodeNpyFromMem(bufPtr: Ptr, totalLen: Int64): Result (NdArray a) NumErr = {
-    let z: a = scalarZero();
-    let expectedDt = npyDType(z);
-    let es = scalarBytes(z);
-    let hdr = parseNpyFromMem(bufPtr, totalLen)?;
-    if (hdr.dtype != expectedDt) {
-        Err(DTypeMismatch { expected: expectedDt, actual: hdr.dtype })
-    } else {
-        let (sh, _st, n) = validateShape(hdr.shape)?;
-        let needBytes = checkedByteSize(n, es)?;
-        let availBytes = totalLen - hdr.dataOffset;
-        if (needBytes > availBytes) {
-            Err(InvalidNpy("truncated .npy payload inside .npz"))
-        } else {
-            let out: MutNdArray a = mutUninitShape(sh)?;
-            if (needBytes > intToI64(0)) {
-                let srcPtr = ptrOffset64(bufPtr, hdr.dataOffset);
-                withForeignPtr(out.buf, (pd) -> {
-                    let _ = c_memcpy(pd, srcPtr, needBytes);
-                    ()
-                })
-            } else ();
-            Ok(wrapLoadedBuffer(out, sh, n, es, hdr.fortranOrder))
+// Finish inflating any trailing bytes after payload + verify exact `Z_STREAM_END`,
+// zero leftover compressed input, exact `uncompSize`, and exact CRC-32.
+def finishAndVerifyInflate(
+    strm: ScopedPtr,
+    srcPtr: Ptr,
+    compSize: Int,
+    uncompSize: Int,
+    expectedCrc: Int,
+    inOff: Cell Int,
+    totalOut: Cell Int,
+    streamDone: Cell Bool,
+    crc: Cell Int
+): Result Void NumErr = {
+    let mask = u32MaxVal();
+    let drainErr = cell None;
+    let scratchSz = 4096;
+    // Use a small malloc scratch only when remaining bytes or final Z_STREAM_END probe is needed.
+    if (!@streamDone) {
+        match c_malloc(scratchSz) {
+            None -> drainErr <- Some(IoError("loadNpz: out of memory allocating stream finalize buffer")),
+            Some(scPtr) -> {
+                let iterDone = cell false;
+                while (!@streamDone && !@iterDone) {
+                    let remExpected = uncompSize - @totalOut;
+                    // Ask for 1 extra byte if we already reached `uncompSize` so oversized streams are caught.
+                    let want = if (remExpected <= 0) 1 else if (remExpected > scratchSz) scratchSz else remExpected;
+                    let (prod, rc) = inflateChunkIntoPtr(strm, srcPtr, compSize, inOff, totalOut, streamDone, scPtr, want, true);
+                    if (prod > 0) {
+                        crc <- crc32Chunked(@crc, scPtr, prod)
+                    } else ();
+                    if (@totalOut > uncompSize) {
+                        drainErr <- Some(InvalidNpy("loadNpz: decompressed stream exceeds declared uncompSize"));
+                        iterDone <- true
+                    } else if (@streamDone) {
+                        iterDone <- true
+                    } else if (rc != 0 && rc != -5) {
+                        drainErr <- Some(InvalidNpy("loadNpz: zlib raw deflate failed (rc=" + intToStr(rc) + ")"));
+                        iterDone <- true
+                    } else if (prod == 0 && readU32Le(strm, 8) == 0 && @inOff >= compSize) {
+                        drainErr <- Some(InvalidNpy("loadNpz: truncated deflate stream (missing Z_STREAM_END)"));
+                        iterDone <- true
+                    } else ()
+                };
+                c_free(scPtr)
+            },
         }
+    } else ();
+    match @drainErr {
+        Some(e) -> Err(e),
+        None -> {
+            let availInLeft = readU32Le(strm, 8);
+            if (!@streamDone || availInLeft != 0 || @inOff != compSize || @totalOut != uncompSize) {
+                Err(InvalidNpy("loadNpz: zlib raw deflate size or trailing-input mismatch"))
+            } else if ((@crc & mask) != (expectedCrc & mask)) {
+                Err(InvalidNpy("loadNpz: CRC-32 mismatch (corrupted .npz member)"))
+            } else Ok(())
+        },
     }
 }
 
-def decompressRawDeflatePrefix(srcPtr: Ptr, compSize: Int64, maxOut: Int64): Result (Ptr, Int64) NumErr = {
-    if (compSize < intToI64(0) || maxOut < intToI64(0) ||
-        compSize > intToI64(i32MaxVal()) || maxOut > intToI64(i32MaxVal())) {
-        Err(CapacityOverflow("inspectNpz: member size exceeds 2 GiB single-chunk deflate limit"))
-    } else {
-        let allocSz = if (maxOut > intToI64(0)) maxOut else intToI64(8);
-        match c_malloc(allocSz) {
-            None -> Err(IoError("inspectNpz: out of memory allocating header inflate buffer")),
-            Some(outPtr) -> {
-                let (rc, totalOutEnd) = withAlloca(112, (strm) -> {
-                    let z = cell 0;
-                    while (@z < 112) {
-                        scopedPtrSetByte(strm, @z, 0);
-                        z <- @z + 1
+// Single-pass streaming inflate of `.npy` header + raw payload bytes directly into
+// a caller-provided destination pointer `dstRaw` (obtained from `allocDst(hdr, sh, numel, needBytes)`).
+// ZERO compressed-stream copy, ZERO full-array temporary buffer, ZERO full-array `memcpy`!
+def inflateDeflateDirectToBuf(
+    srcPtr: Ptr,
+    compSize: Int,
+    uncompSize: Int,
+    expectedCrc: Int,
+    allocDst: (NpyHeader, ImmArray Int, Int, Int) -> Result (Option Ptr, a) NumErr
+): Result a NumErr =
+    withStack(112, (strm) -> {
+        let initRc = initRawInflateStream(strm);
+        if (initRc != 0) Err(InvalidNpy("loadNpz: inflateInit2 failed (rc=" + intToStr(initRc) + ")"))
+        else {
+            let inOff = cell 0;
+            let totalOut = cell 0;
+            let streamDone = cell false;
+            let initCap = if (uncompSize < 256) (if (uncompSize > 0) uncompSize else 16) else 256;
+            match c_malloc(initCap) {
+                None -> {
+                    let _ = c_inflateEnd(strm);
+                    Err(IoError("loadNpz: out of memory allocating header buffer"))
+                },
+                Some(buf0) -> {
+                    let hdrBuf = cell buf0;
+                    let hdrFilled = cell 0;
+                    let (p0, rc0) = inflateChunkIntoPtr(strm, srcPtr, compSize, inOff, totalOut, streamDone, @hdrBuf, initCap, false);
+                    hdrFilled <- p0;
+                    let hdrRes: Result NpyHeader NumErr =
+                        if (rc0 != 0 && rc0 != 1 && rc0 != -5) {
+                            Err(InvalidNpy("loadNpz: zlib raw deflate failed in header (rc=" + intToStr(rc0) + ")"))
+                        } else {
+                            let needLen = probeNpyHeaderTotalLen(@hdrBuf, @hdrFilled);
+                            if (needLen > @hdrFilled) {
+                                if (needLen > uncompSize || needLen > i32MaxVal()) {
+                                    Err(InvalidNpy("loadNpz: truncated or oversized .npy header inside .npz"))
+                                } else {
+                                    match c_malloc(needLen) {
+                                        None -> Err(IoError("loadNpz: out of memory growing header buffer")),
+                                        Some(buf1) -> {
+                                            if (@hdrFilled > 0) {
+                                                let _ = c_memcpy_ptr(buf1, @hdrBuf, @hdrFilled);
+                                                ()
+                                            } else ();
+                                            c_free(@hdrBuf);
+                                            hdrBuf <- buf1;
+                                            let (p1, rc1) = inflateChunkIntoPtr(
+                                                strm, srcPtr, compSize, inOff, totalOut, streamDone,
+                                                offset(buf1, @hdrFilled), needLen - @hdrFilled, false
+                                            );
+                                            hdrFilled <- @hdrFilled + p1;
+                                            if (rc1 != 0 && rc1 != 1 && rc1 != -5) {
+                                                Err(InvalidNpy("loadNpz: zlib raw deflate failed in extended header (rc=" + intToStr(rc1) + ")"))
+                                            } else {
+                                                parseNpyFromMem(@hdrBuf, @hdrFilled)
+                                            }
+                                        },
+                                    }
+                                }
+                            } else {
+                                parseNpyFromMem(@hdrBuf, @hdrFilled)
+                            }
+                        };
+                    let finalRes: Result a NumErr = match hdrRes {
+                        Err(e) -> {
+                            c_free(@hdrBuf);
+                            Err(e)
+                        },
+                        Ok(hdr) -> {
+                            let crc = cell crc32Chunked(0, @hdrBuf, @hdrFilled);
+                            match validateShape(hdr.shape) {
+                                Err(e) -> { c_free(@hdrBuf); Err(e) },
+                                Ok((sh, _st, numel)) -> {
+                                    match checkedByteSize(numel, dtypeBytes(hdr.dtype)) {
+                                        Err(e) -> { c_free(@hdrBuf); Err(e) },
+                                        Ok(needBytes) -> {
+                                            if (needBytes > uncompSize - hdr.dataOffset) {
+                                                c_free(@hdrBuf);
+                                                Err(InvalidNpy("truncated .npy payload inside .npz"))
+                                            } else {
+                                                match allocDst(hdr, sh, numel, needBytes) {
+                                                    Err(e) -> { c_free(@hdrBuf); Err(e) },
+                                                    Ok((dstPtrOpt, handle)) -> {
+                                                        let spill = @hdrFilled - hdr.dataOffset;
+                                                        let copySpill = if (spill > needBytes) needBytes else spill;
+                                                        let payloadErr = cell None;
+                                                        match dstPtrOpt {
+                                                            Some(dstPtr) -> {
+                                                                if (copySpill > 0) {
+                                                                    let _ = c_memcpy_ptr(dstPtr, offset(@hdrBuf, hdr.dataOffset), copySpill);
+                                                                    ()
+                                                                } else ();
+                                                                c_free(@hdrBuf);
+                                                                let remPayload = needBytes - copySpill;
+                                                                if (remPayload > 0) {
+                                                                    let targetPtr = offset(dstPtr, copySpill);
+                                                                    let isExactEnd = (hdr.dataOffset + needBytes) == uncompSize;
+                                                                    let (prod, rcP) = inflateChunkIntoPtr(
+                                                                        strm, srcPtr, compSize, inOff, totalOut, streamDone,
+                                                                        targetPtr, remPayload, isExactEnd
+                                                                    );
+                                                                    if (prod > 0) {
+                                                                        crc <- crc32Chunked(@crc, targetPtr, prod)
+                                                                    } else ();
+                                                                    if (prod != remPayload || (rcP != 0 && rcP != 1 && rcP != -5)) {
+                                                                        payloadErr <- Some(InvalidNpy("loadNpz: zlib payload inflate failed or truncated (rc=" + intToStr(rcP) + ")"))
+                                                                    } else ()
+                                                                } else ()
+                                                            },
+                                                            None -> {
+                                                                c_free(@hdrBuf)
+                                                            },
+                                                        };
+                                                        match @payloadErr {
+                                                            Some(e) -> Err(e),
+                                                            None -> match finishAndVerifyInflate(
+                                                                strm, srcPtr, compSize, uncompSize, expectedCrc,
+                                                                inOff, totalOut, streamDone, crc
+                                                            ) {
+                                                                Err(e) -> Err(e),
+                                                                Ok(_) -> Ok(handle),
+                                                            },
+                                                        }
+                                                    },
+                                                }
+                                            }
+                                        },
+                                    }
+                                },
+                            }
+                        },
                     };
-                    scopedPtrWriteI64Le(strm, intToI64(0), ptrToInt(srcPtr));
-                    scopedPtrWriteI32Le(strm, 8, i64ToInt(compSize));
-                    scopedPtrWriteI64Le(strm, intToI64(24), ptrToInt(outPtr));
-                    scopedPtrWriteI32Le(strm, 32, i64ToInt(maxOut));
-                    let initRc = c_inflateInit2(strm, -15, c_zlibVersion(), 112);
-                    if (initRc != 0) (initRc, intToI64(-1))
-                    else {
-                        let infRc = c_inflate(strm, 0); // Z_NO_FLUSH = 0
-                        let tOut = scopedPtrReadI64Le(strm, intToI64(40));
-                        let _ = c_inflateEnd(strm);
-                        (infRc, tOut)
+                    let _ = c_inflateEnd(strm);
+                    finalRes
+                },
+            }
+        }
+    })
+
+// ============================================================================
+// Public `NpzArchive` API (Open / Close / RAII / O(1) Lookup / Direct Load)
+// ============================================================================
+
+/// Open a `.npz` archive with a single read-only `mmap` and parse + hash-index its
+/// ZIP Central Directory once. Pair with `closeNpz(arc)` or use `withNpz`.
+pub def openNpz(path: String): Result NpzArchive NumErr = {
+    let (ptrOpt, fileLen) = mmapFileRaw(path)?;
+    match ptrOpt {
+        None -> Err(InvalidNpy("file too short to be .npz")),
+        Some(basePtr) -> {
+            match parseZipCentralDirPtr(basePtr, fileLen) {
+                Err(e) -> {
+                    let _ = c_munmap(basePtr, fileLen);
+                    Err(e)
+                },
+                Ok((cdOff, names, entries)) -> {
+                    let ctrl = makeMmapCtrl(basePtr, fileLen)?;
+                    Ok(NpzArchiveRepr {
+                        path: path,
+                        ctrl: ctrl,
+                        fileLen: fileLen,
+                        cdOff: cdOff,
+                        names: names,
+                        entries: entries,
+                        closed: cell false,
+                    })
+                },
+            }
+        },
+    }
+}
+
+/// Immediately unmap and close an `NpzArchive` (idempotent; safe to call more than once).
+pub def closeNpz(arc: NpzArchive): Void = {
+    arc.closed <- true;
+    closeMmapCtrl(arc.ctrl)
+}
+
+/// Lexically scoped RAII helper: opens `path` as an `NpzArchive`, passes it to `f`,
+/// and guarantees `closeNpz` runs before returning.
+pub def withNpz(path: String, f: (NpzArchive) -> Result a NumErr): Result a NumErr = {
+    let arc = openNpz(path)?;
+    let res = f(arc);
+    closeNpz(arc);
+    res
+}
+
+/// Return all member names in archive order (O(1) cached from `openNpz`).
+pub def npzNames(arc: NpzArchive): Result (List String) NumErr =
+    if (@arc.closed) Err(IoError("npzNames: NpzArchive is closed (" + arc.path + ")"))
+    else Ok(arc.names)
+
+/// O(1) check whether `member` (or `member + ".npy"`) exists in `arc`.
+/// Returns `false` if `arc` has been closed.
+pub def npzHas(arc: NpzArchive, member: String): Bool =
+    if (@arc.closed) false
+    else if (mapContains(arc.entries, member)) true
+    else mapContains(arc.entries, member + ".npy")
+
+def withArchiveMember(
+    arc: NpzArchive,
+    member: String,
+    f: (ZipEntry, Ptr) -> Result a NumErr
+): Result a NumErr =
+    if (@arc.closed) {
+        Err(IoError("NpzArchive is closed (" + arc.path + ")"))
+    } else {
+        let entryOpt = match mapGet(arc.entries, member) {
+            Some(e) -> Some(e),
+            None -> mapGet(arc.entries, member + ".npy"),
+        };
+        match entryOpt {
+            None -> Err(InvalidNpy("loadNpz: member '" + member + "' not found in " + arc.path)),
+            Some(e) ->
+                withForeign(arc.ctrl, (ctrl) -> {
+                    let baseAddr = readI64Le(ctrl, 0);
+                    match ptrFromInt(baseAddr) {
+                        None -> Err(IoError("NpzArchive is closed (" + arc.path + ")")),
+                        Some(basePtr) -> {
+                            let dataPos = validateLocalHeader(basePtr, arc.cdOff, e)?;
+                            f(e, offset(basePtr, dataPos))
+                        },
                     }
-                });
-                if ((rc == 0 || rc == 1) && totalOutEnd >= intToI64(0)) Ok((outPtr, totalOutEnd))
-                else {
-                    c_free(outPtr);
-                    Err(InvalidNpy("inspectNpz: zlib raw deflate header probe failed (rc=" + intToStr(rc) + ")"))
-                }
-            },
+                }),
         }
     }
-}
 
-def locateNpzMember(mm: Mmap, path: String, member: String): Result (ZipEntry, Int64) NumErr = {
-    let (cdOff, entries) = parseZipCentralDir(mm)?;
-    let altName = member + ".npy";
-    let exactMatch: Cell (Option ZipEntry) = cell None;
-    let altMatch: Cell (Option ZipEntry) = cell None;
-    let cur = cell entries;
-    while (match @cur { Cons(_, _) -> true, Nil -> false }) {
-        match @cur {
-            Cons(e, rest) -> {
-                if (e.name == member) exactMatch <- Some(e)
-                else if (e.name == altName) altMatch <- Some(e)
-                else ();
-                cur <- rest
-            },
-            Nil -> (),
-        }
-    };
-    let chosenOpt = match @exactMatch {
-        Some(e) -> Some(e),
-        None -> @altMatch,
-    };
-    match chosenOpt {
-        None -> Err(InvalidNpy("loadNpz: member '" + member + "' not found in " + path)),
-        Some(e) ->
-            if (e.lfhOff + intToI64(30) > cdOff) Err(InvalidNpy("loadNpz: truncated local file header"))
-            else if (mmapByteAt64(mm, e.lfhOff) != 80 || mmapByteAt64(mm, e.lfhOff + intToI64(1)) != 75 ||
-                     mmapByteAt64(mm, e.lfhOff + intToI64(2)) != 3 || mmapByteAt64(mm, e.lfhOff + intToI64(3)) != 4) {
-                Err(InvalidNpy("loadNpz: bad ZIP local file header signature"))
-            } else {
-                let lFlags = readU16LeMmap(mm, e.lfhOff + intToI64(6));
-                let lMethod = readU16LeMmap(mm, e.lfhOff + intToI64(8));
-                let lNameLen = readU16LeMmap(mm, e.lfhOff + intToI64(26));
-                let lExtraLen = readU16LeMmap(mm, e.lfhOff + intToI64(28));
-                let nameEnd = e.lfhOff + intToI64(30) + intToI64(lNameLen);
-                let dataPos = nameEnd + intToI64(lExtraLen);
-                if ((lFlags & 1) != 0) {
-                    Err(InvalidNpy("loadNpz: encrypted local member is not supported"))
-                } else if (lMethod != e.method) {
-                    Err(InvalidNpy("loadNpz: local header method does not match central directory"))
-                } else if (nameEnd > cdOff || dataPos > cdOff || e.compSize > cdOff - dataPos) {
-                    Err(InvalidNpy("loadNpz: local member exceeds central directory boundary"))
-                } else if (mmapSliceToString(mm, e.lfhOff + intToI64(30), lNameLen) != e.name) {
-                    Err(InvalidNpy("loadNpz: local header filename does not match central directory"))
-                } else {
-                    Ok((e, dataPos))
-                }
-            },
-    }
-}
-
-def npyHeaderExceedsPrefix(bufPtr: Ptr, pLen: Int64): Bool =
-    if (pLen < intToI64(10)) false
-    else if (ptrByteAt(bufPtr, 0) != 147 || ptrByteAt(bufPtr, 1) != 78 || ptrByteAt(bufPtr, 2) != 85 ||
-             ptrByteAt(bufPtr, 3) != 77 || ptrByteAt(bufPtr, 4) != 80 || ptrByteAt(bufPtr, 5) != 89) false
-    else {
-        let major = ptrByteAt(bufPtr, 6);
-        let minor = ptrByteAt(bufPtr, 7);
-        if (major == 1 && minor == 0) {
-            intToI64(10) + intToI64(ptrByteAt(bufPtr, 8) + ptrByteAt(bufPtr, 9) * 256) > pLen
-        } else if (major == 2 && minor == 0 && pLen >= intToI64(12)) {
-            let b8 = intToI64(ptrByteAt(bufPtr, 8));
-            let b9 = intToI64(ptrByteAt(bufPtr, 9));
-            let b10 = intToI64(ptrByteAt(bufPtr, 10));
-            let b11 = intToI64(ptrByteAt(bufPtr, 11));
-            intToI64(12) + (b8 | (b9 << 8) | (b10 << 16) | (b11 << 24)) > pLen
-        } else false
-    }
-
-/// Inspect the `.npy` header (dtype, shape, Fortran order) of a member inside a `.npz` archive
-/// without decompressing the full payload.
-pub def inspectNpz(path: String, member: String): Result NpyHeader NumErr =
-    match withMmap(path, (mm) -> {
-        let (e, dataPos) = locateNpzMember(mm, path, member)?;
+/// Inspect the `.npy` header of a member in an open `NpzArchive` (O(1) directory lookup,
+/// zero compressed-stream copy). For Deflate members, probes an initial prefix of up to
+/// 256 bytes (extending only if the `.npy` header exceeds 256 bytes) without decompressing
+/// large payloads or verifying full-member CRC-32.
+pub def npzInspect(arc: NpzArchive, member: String): Result NpyHeader NumErr =
+    withArchiveMember(arc, member, (e, dataPtr) ->
         if (e.method == 0) {
             if (e.compSize != e.uncompSize) {
                 Err(InvalidNpy("inspectNpz: Stored member compSize != uncompSize"))
             } else {
-                withMmapSlicePtr(mm, dataPos, e.compSize, (p) -> parseNpyFromMem(p, e.compSize))
+                parseNpyFromMem(dataPtr, e.compSize)
             }
         } else if (e.method == 8) {
-            let probeCap = if (e.uncompSize < intToI64(65536)) e.uncompSize else intToI64(65536);
-            let (pPtr, pLen) = withMmapSlicePtr(mm, dataPos, e.compSize, (p) -> decompressRawDeflatePrefix(p, e.compSize, probeCap))?;
-            let needMore = probeCap < e.uncompSize && npyHeaderExceedsPrefix(pPtr, pLen);
-            let res = if (needMore) Err(InvalidNpy("header exceeds prefix")) else parseNpyFromMem(pPtr, pLen);
-            c_free(pPtr);
-            if (needMore) {
-                let fullPtr = withMmapSlicePtr(mm, dataPos, e.compSize, (p) -> decompressRawDeflateToPtr(p, e.compSize, e.uncompSize))?;
-                let fullRes = parseNpyFromMem(fullPtr, e.uncompSize);
-                c_free(fullPtr);
-                fullRes
-            } else res
+            inflateDeflateHeaderOnly(dataPtr, e.compSize, e.uncompSize)
         } else {
             Err(InvalidNpy("inspectNpz: unsupported ZIP compression method " + intToStr(e.method)))
         }
-    }) {
-        Err(msg) -> Err(IoError(msg)),
-        Ok(res) -> res,
-    }
+    )
+
+/// Load a named member from an open `NpzArchive` into a statically-typed `NdArray a`.
+/// Uses O(1) directory lookup, zero compressed-stream copy, and single-pass streaming
+/// Deflate (inflating an initial <= 256 B header prefix, copying any pre-read payload
+/// bytes, and inflating the remaining payload directly into the returned `NdArray` buffer;
+/// Stored members perform a single payload copy from the mmap).
+pub def (NpyCodec a) => npzLoad(arc: NpzArchive, member: String): Result (NdArray a) NumErr = {
+    let z: a = scalarZero();
+    let expectedDt = npyDType(z);
+    let es = scalarBytes(z);
+    withArchiveMember(arc, member, (e, dataPtr) ->
+        if (e.method == 0) {
+            if (e.compSize != e.uncompSize) {
+                Err(InvalidNpy("loadNpz: Stored member compSize != uncompSize"))
+            } else {
+                let _ = verifyCrc32(dataPtr, e.compSize, e.crc32)?;
+                decodeNpyFromMem(dataPtr, e.compSize)
+            }
+        } else if (e.method == 8) {
+            let ownedRaw: Cell (Option Ptr) = cell None;
+            let res = inflateDeflateDirectToBuf(dataPtr, e.compSize, e.uncompSize, e.crc32, (hdr, sh, numel, needBytes) -> {
+                if (hdr.dtype != expectedDt) {
+                    Err(DTypeMismatch { expected: expectedDt, actual: hdr.dtype })
+                } else {
+                    let allocSz = if (needBytes > 0) needBytes else 8;
+                    match c_malloc(allocSz) {
+                        None -> Err(IoError("loadNpz: out of memory allocating array buffer")),
+                        Some(rawDst) -> {
+                            ownedRaw <- Some(rawDst);
+                            let dstOpt = if (needBytes > 0) Some(rawDst) else None;
+                            Ok((dstOpt, (rawDst, allocSz, sh, numel, hdr.fortranOrder)))
+                        },
+                    }
+                }
+            });
+            match res {
+                Ok((rawDst, allocSz, sh, numel, fortranOrder)) ->
+                    Ok(wrapMallocAsNdArray(rawDst, allocSz, sh, numel, es, fortranOrder)),
+                Err(err) -> {
+                    match @ownedRaw {
+                        Some(rawDst) -> c_free(rawDst),
+                        None -> (),
+                    };
+                    Err(err)
+                },
+            }
+        } else {
+            Err(InvalidNpy("loadNpz: unsupported ZIP compression method " + intToStr(e.method)))
+        }
+    )
+}
+
+/// Load any supported numeric `.npz` member directly into a contiguous `NdArray Float` (`f64`)
+/// in a single pass (eliminating the `inspectNpz` + `loadNpz` double-pass pattern).
+/// For `<f8` C-order Deflate members, streams payload directly into the returned `NdArray`
+/// (aside from any <= 256 B header-probe spillover); cross-dtype or multi-dimensional
+/// Fortran Deflate members inflate into one temporary payload buffer before conversion
+/// (using SIMD `F32x4 -> F64x2` widening for `<f4` C-order).
+pub def npzLoadAsF64(arc: NpzArchive, member: String): Result (NdArray Float) NumErr =
+    withArchiveMember(arc, member, (e, dataPtr) ->
+        if (e.method == 0) {
+            if (e.compSize != e.uncompSize) {
+                Err(InvalidNpy("npzLoadAsF64: Stored member compSize != uncompSize"))
+            } else {
+                let _ = verifyCrc32(dataPtr, e.compSize, e.crc32)?;
+                let hdr = parseNpyFromMem(dataPtr, e.compSize)?;
+                let (sh, _st, numel) = validateShape(hdr.shape)?;
+                let needBytes = checkedByteSize(numel, dtypeBytes(hdr.dtype))?;
+                if (needBytes > e.compSize - hdr.dataOffset) {
+                    Err(InvalidNpy("truncated .npy payload inside .npz"))
+                } else {
+                    let dstBytes = checkedByteSize(numel, 8)?;
+                    let allocSz = if (dstBytes > 0) dstBytes else 8;
+                    match c_malloc(allocSz) {
+                        None -> Err(IoError("npzLoadAsF64: out of memory allocating output buffer")),
+                        Some(dstPtr) -> {
+                            if (numel > 0) {
+                                convertPayloadToF64Ptr(hdr.dtype, offset(dataPtr, hdr.dataOffset), sh, numel, hdr.fortranOrder, dstPtr)
+                            } else ();
+                            Ok(wrapMallocAsNdArray(dstPtr, allocSz, sh, numel, 8, false))
+                        },
+                    }
+                }
+            }
+        } else if (e.method == 8) {
+            // Single-pass inflate: direct to output `NdArray Float` when `<f8` C-order;
+            // otherwise inflate exact payload into one temporary raw buffer, then SIMD-convert.
+            let directRaw: Cell (Option Ptr) = cell None;
+            let rawTmp: Cell (Option Ptr) = cell None;
+            let outRes = inflateDeflateDirectToBuf(dataPtr, e.compSize, e.uncompSize, e.crc32, (hdr, sh, numel, needBytes) -> {
+                let dstBytes = checkedByteSize(numel, 8)?;
+                let allocSz = if (dstBytes > 0) dstBytes else 8;
+                let directC = hdr.dtype == F64 && (!hdr.fortranOrder || immArrayLen(sh) <= 1);
+                if (numel == 0 || directC) {
+                    match c_malloc(allocSz) {
+                        None -> Err(IoError("npzLoadAsF64: out of memory allocating output buffer")),
+                        Some(dstPtr) -> {
+                            directRaw <- Some(dstPtr);
+                            let target = if (numel > 0) Some(dstPtr) else None;
+                            Ok((target, (hdr.dtype, sh, numel, hdr.fortranOrder, dstPtr, allocSz, true)))
+                        },
+                    }
+                } else {
+                    match c_malloc(needBytes) {
+                        None -> Err(IoError("npzLoadAsF64: out of memory allocating conversion buffer")),
+                        Some(tmp) -> {
+                            rawTmp <- Some(tmp);
+                            Ok((Some(tmp), (hdr.dtype, sh, numel, hdr.fortranOrder, tmp, allocSz, false)))
+                        },
+                    }
+                }
+            });
+            match outRes {
+                Err(err) -> {
+                    match @directRaw { Some(p) -> c_free(p), None -> () };
+                    match @rawTmp { Some(p) -> c_free(p), None -> () };
+                    Err(err)
+                },
+                Ok((dt, sh, numel, fortran, bufPtr, allocSz, isDirect)) ->
+                    if (isDirect) {
+                        Ok(wrapMallocAsNdArray(bufPtr, allocSz, sh, numel, 8, false))
+                    } else {
+                        let res = match c_malloc(allocSz) {
+                            None -> Err(IoError("npzLoadAsF64: out of memory allocating output buffer")),
+                            Some(dstPtr) -> {
+                                convertPayloadToF64Ptr(dt, bufPtr, sh, numel, fortran, dstPtr);
+                                Ok(wrapMallocAsNdArray(dstPtr, allocSz, sh, numel, 8, false))
+                            },
+                        };
+                        c_free(bufPtr);
+                        res
+                    },
+            }
+        } else {
+            Err(InvalidNpy("npzLoadAsF64: unsupported ZIP compression method " + intToStr(e.method)))
+        }
+    )
+
+/// Load any supported numeric `.npz` member directly into a contiguous `NdArray Float32` (`f32`)
+/// in a single pass. Uses direct single-rounding conversion for `<i8` (`intToF32`) and SIMD
+/// `F64x2 -> F32x4` narrowing for `<f8` C-order. For `<f4` C-order Deflate members, streams
+/// payload directly into the returned `NdArray` (aside from any <= 256 B header-probe spillover);
+/// cross-dtype or multi-dimensional Fortran Deflate members use one temporary payload buffer.
+pub def npzLoadAsF32(arc: NpzArchive, member: String): Result (NdArray Float32) NumErr =
+    withArchiveMember(arc, member, (e, dataPtr) ->
+        if (e.method == 0) {
+            if (e.compSize != e.uncompSize) {
+                Err(InvalidNpy("npzLoadAsF32: Stored member compSize != uncompSize"))
+            } else {
+                let _ = verifyCrc32(dataPtr, e.compSize, e.crc32)?;
+                let hdr = parseNpyFromMem(dataPtr, e.compSize)?;
+                let (sh, _st, numel) = validateShape(hdr.shape)?;
+                let needBytes = checkedByteSize(numel, dtypeBytes(hdr.dtype))?;
+                if (needBytes > e.compSize - hdr.dataOffset) {
+                    Err(InvalidNpy("truncated .npy payload inside .npz"))
+                } else {
+                    let dstBytes = checkedByteSize(numel, 4)?;
+                    let allocSz = if (dstBytes > 0) dstBytes else 8;
+                    match c_malloc(allocSz) {
+                        None -> Err(IoError("npzLoadAsF32: out of memory allocating output buffer")),
+                        Some(dstPtr) -> {
+                            if (numel > 0) {
+                                convertPayloadToF32Ptr(hdr.dtype, offset(dataPtr, hdr.dataOffset), sh, numel, hdr.fortranOrder, dstPtr)
+                            } else ();
+                            Ok(wrapMallocAsNdArray(dstPtr, allocSz, sh, numel, 4, false))
+                        },
+                    }
+                }
+            }
+        } else if (e.method == 8) {
+            let directRaw: Cell (Option Ptr) = cell None;
+            let rawTmp: Cell (Option Ptr) = cell None;
+            let outRes = inflateDeflateDirectToBuf(dataPtr, e.compSize, e.uncompSize, e.crc32, (hdr, sh, numel, needBytes) -> {
+                let dstBytes = checkedByteSize(numel, 4)?;
+                let allocSz = if (dstBytes > 0) dstBytes else 8;
+                let directC = hdr.dtype == F32 && (!hdr.fortranOrder || immArrayLen(sh) <= 1);
+                if (numel == 0 || directC) {
+                    match c_malloc(allocSz) {
+                        None -> Err(IoError("npzLoadAsF32: out of memory allocating output buffer")),
+                        Some(dstPtr) -> {
+                            directRaw <- Some(dstPtr);
+                            let target = if (numel > 0) Some(dstPtr) else None;
+                            Ok((target, (hdr.dtype, sh, numel, hdr.fortranOrder, dstPtr, allocSz, true)))
+                        },
+                    }
+                } else {
+                    match c_malloc(needBytes) {
+                        None -> Err(IoError("npzLoadAsF32: out of memory allocating conversion buffer")),
+                        Some(tmp) -> {
+                            rawTmp <- Some(tmp);
+                            Ok((Some(tmp), (hdr.dtype, sh, numel, hdr.fortranOrder, tmp, allocSz, false)))
+                        },
+                    }
+                }
+            });
+            match outRes {
+                Err(err) -> {
+                    match @directRaw { Some(p) -> c_free(p), None -> () };
+                    match @rawTmp { Some(p) -> c_free(p), None -> () };
+                    Err(err)
+                },
+                Ok((dt, sh, numel, fortran, bufPtr, allocSz, isDirect)) ->
+                    if (isDirect) {
+                        Ok(wrapMallocAsNdArray(bufPtr, allocSz, sh, numel, 4, false))
+                    } else {
+                        let res = match c_malloc(allocSz) {
+                            None -> Err(IoError("npzLoadAsF32: out of memory allocating output buffer")),
+                            Some(dstPtr) -> {
+                                convertPayloadToF32Ptr(dt, bufPtr, sh, numel, fortran, dstPtr);
+                                Ok(wrapMallocAsNdArray(dstPtr, allocSz, sh, numel, 4, false))
+                            },
+                        };
+                        c_free(bufPtr);
+                        res
+                    },
+            }
+        } else {
+            Err(InvalidNpy("npzLoadAsF32: unsupported ZIP compression method " + intToStr(e.method)))
+        }
+    )
+
+/// Single-pass read/inflate of an `.npz` member directly into caller-owned contiguous
+/// `Float` (`f64`) memory `dst` (`dstCapacity` in elements).
+/// For `<f8` C-order Deflate members, streams the remaining payload after the <= 256 B
+/// header probe directly into `dst` without allocating an intermediate full-array buffer.
+/// Returns the parsed `NpyHeader`. On `Err` (including CRC-32 mismatch), contents of `dst`
+/// are unspecified; callers requiring rollback should load into a fresh `NdArray` instead.
+pub def npzReadToF64Ptr(arc: NpzArchive, member: String, dst: Ptr, dstCapacity: Int): Result NpyHeader NumErr =
+    withArchiveMember(arc, member, (e, dataPtr) ->
+        if (e.method == 0) {
+            if (e.compSize != e.uncompSize) {
+                Err(InvalidNpy("npzReadToF64Ptr: Stored member compSize != uncompSize"))
+            } else {
+                let _ = verifyCrc32(dataPtr, e.compSize, e.crc32)?;
+                let hdr = parseNpyFromMem(dataPtr, e.compSize)?;
+                let (sh, _st, numel) = validateShape(hdr.shape)?;
+                let needBytes = checkedByteSize(numel, dtypeBytes(hdr.dtype))?;
+                if (needBytes > e.compSize - hdr.dataOffset) {
+                    Err(InvalidNpy("truncated .npy payload inside .npz"))
+                } else if (dstCapacity < numel) {
+                    Err(CapacityOverflow("npzReadToF64Ptr: destination capacity too small"))
+                } else {
+                    convertPayloadToF64Ptr(hdr.dtype, offset(dataPtr, hdr.dataOffset), sh, numel, hdr.fortranOrder, dst);
+                    Ok(hdr)
+                }
+            }
+        } else if (e.method == 8) {
+            let rawTmp: Cell (Option Ptr) = cell None;
+            let meta: Cell (Option (DType, ImmArray Int, Int, Bool)) = cell None;
+            let hdrRes = inflateDeflateDirectToBuf(dataPtr, e.compSize, e.uncompSize, e.crc32, (hdr, sh, numel, needBytes) -> {
+                if (dstCapacity < numel) {
+                    Err(CapacityOverflow("npzReadToF64Ptr: destination capacity too small"))
+                } else if (numel == 0) {
+                    Ok((None, hdr))
+                } else {
+                    let directC = hdr.dtype == F64 && (!hdr.fortranOrder || immArrayLen(sh) <= 1);
+                    if (directC) {
+                        Ok((Some(dst), hdr))
+                    } else {
+                        match c_malloc(needBytes) {
+                            None -> Err(IoError("npzReadToF64Ptr: out of memory allocating conversion buffer")),
+                            Some(tmp) -> {
+                                rawTmp <- Some(tmp);
+                                meta <- Some((hdr.dtype, sh, numel, hdr.fortranOrder));
+                                Ok((Some(tmp), hdr))
+                            },
+                        }
+                    }
+                }
+            });
+            let out = match hdrRes {
+                Err(err) -> Err(err),
+                Ok(hdr) -> {
+                    match (@rawTmp, @meta) {
+                        (Some(tmp), Some((dt, sh, numel, fortran))) ->
+                            convertPayloadToF64Ptr(dt, tmp, sh, numel, fortran, dst),
+                        _ -> (),
+                    };
+                    Ok(hdr)
+                },
+            };
+            match @rawTmp {
+                Some(tmp) -> c_free(tmp),
+                None -> (),
+            };
+            out
+        } else {
+            Err(InvalidNpy("npzReadToF64Ptr: unsupported ZIP compression method " + intToStr(e.method)))
+        }
+    )
+
+/// Single-pass read/inflate of an `.npz` member directly into caller-owned contiguous
+/// `Float32` (`f32`) memory `dst` (`dstCapacity` in elements).
+/// Uses direct single-rounding conversion for `<i8` (`intToF32`). For `<f4` C-order Deflate
+/// members, streams the remaining payload after the <= 256 B header probe directly into `dst`
+/// without allocating an intermediate full-array buffer.
+/// Returns the parsed `NpyHeader`. On `Err` (including CRC-32 mismatch), contents of `dst`
+/// are unspecified; callers requiring rollback should load into a fresh `NdArray` instead.
+pub def npzReadToF32Ptr(arc: NpzArchive, member: String, dst: Ptr, dstCapacity: Int): Result NpyHeader NumErr =
+    withArchiveMember(arc, member, (e, dataPtr) ->
+        if (e.method == 0) {
+            if (e.compSize != e.uncompSize) {
+                Err(InvalidNpy("npzReadToF32Ptr: Stored member compSize != uncompSize"))
+            } else {
+                let _ = verifyCrc32(dataPtr, e.compSize, e.crc32)?;
+                let hdr = parseNpyFromMem(dataPtr, e.compSize)?;
+                let (sh, _st, numel) = validateShape(hdr.shape)?;
+                let needBytes = checkedByteSize(numel, dtypeBytes(hdr.dtype))?;
+                if (needBytes > e.compSize - hdr.dataOffset) {
+                    Err(InvalidNpy("truncated .npy payload inside .npz"))
+                } else if (dstCapacity < numel) {
+                    Err(CapacityOverflow("npzReadToF32Ptr: destination capacity too small"))
+                } else {
+                    convertPayloadToF32Ptr(hdr.dtype, offset(dataPtr, hdr.dataOffset), sh, numel, hdr.fortranOrder, dst);
+                    Ok(hdr)
+                }
+            }
+        } else if (e.method == 8) {
+            let rawTmp: Cell (Option Ptr) = cell None;
+            let meta: Cell (Option (DType, ImmArray Int, Int, Bool)) = cell None;
+            let hdrRes = inflateDeflateDirectToBuf(dataPtr, e.compSize, e.uncompSize, e.crc32, (hdr, sh, numel, needBytes) -> {
+                if (dstCapacity < numel) {
+                    Err(CapacityOverflow("npzReadToF32Ptr: destination capacity too small"))
+                } else if (numel == 0) {
+                    Ok((None, hdr))
+                } else {
+                    let directC = hdr.dtype == F32 && (!hdr.fortranOrder || immArrayLen(sh) <= 1);
+                    if (directC) {
+                        Ok((Some(dst), hdr))
+                    } else {
+                        match c_malloc(needBytes) {
+                            None -> Err(IoError("npzReadToF32Ptr: out of memory allocating conversion buffer")),
+                            Some(tmp) -> {
+                                rawTmp <- Some(tmp);
+                                meta <- Some((hdr.dtype, sh, numel, hdr.fortranOrder));
+                                Ok((Some(tmp), hdr))
+                            },
+                        }
+                    }
+                }
+            });
+            let out = match hdrRes {
+                Err(err) -> Err(err),
+                Ok(hdr) -> {
+                    match (@rawTmp, @meta) {
+                        (Some(tmp), Some((dt, sh, numel, fortran))) ->
+                            convertPayloadToF32Ptr(dt, tmp, sh, numel, fortran, dst),
+                        _ -> (),
+                    };
+                    Ok(hdr)
+                },
+            };
+            match @rawTmp {
+                Some(tmp) -> c_free(tmp),
+                None -> (),
+            };
+            out
+        } else {
+            Err(InvalidNpy("npzReadToF32Ptr: unsupported ZIP compression method " + intToStr(e.method)))
+        }
+    )
+
+// ============================================================================
+// Backward-Compatible One-Shot `.npz` Functions (Now Backed by `withNpz`)
+// ============================================================================
+
+/// List all member names inside a `.npz` archive (e.g. `["a.npy", "b.npy"]`).
+pub def listNpz(path: String): Result (List String) NumErr =
+    withNpz(path, (arc) -> npzNames(arc))
+
+/// Inspect the `.npy` header (dtype, shape, Fortran order) of a member inside a `.npz` archive
+/// without copying the compressed stream or decompressing large payloads (probes an initial
+/// <= 256 B prefix for Deflate members; does not verify full-member CRC-32).
+pub def inspectNpz(path: String, member: String): Result NpyHeader NumErr =
+    withNpz(path, (arc) -> npzInspect(arc, member))
 
 /// Load a named member from a NumPy `.npz` archive into a statically-typed `NdArray a`.
 /// Exact member name matches take priority over `member + ".npy"`; on duplicate names,
 /// the last matching entry wins (matching NumPy). Verifies local header signature,
 /// exact Stored/Deflate sizes, and ZIP CRC-32.
+///
+/// For loading multiple members from the same `.npz` file, prefer `withNpz` / `openNpz`
+/// + `npzLoad` to reuse the mmap and ZIP Central Directory index.
 pub def (NpyCodec a) => loadNpz(path: String, member: String): Result (NdArray a) NumErr =
-    match withMmap(path, (mm) -> {
-        let (e, dataPos) = locateNpzMember(mm, path, member)?;
-        if (e.method == 0) {
-            if (e.compSize != e.uncompSize) {
-                Err(InvalidNpy("loadNpz: Stored member compSize != uncompSize"))
-            } else {
-                withMmapSlicePtr(mm, dataPos, e.compSize, (payloadPtr) -> {
-                    let _ = verifyCrc32(payloadPtr, e.compSize, e.crc32)?;
-                    decodeNpyFromMem(payloadPtr, e.compSize)
-                })
-            }
-        } else if (e.method == 8) {
-            let rawPtr = withMmapSlicePtr(mm, dataPos, e.compSize, (p) -> decompressRawDeflateToPtr(p, e.compSize, e.uncompSize))?;
-            let decoded = match verifyCrc32(rawPtr, e.uncompSize, e.crc32) {
-                Err(ce) -> Err(ce),
-                Ok(_) -> decodeNpyFromMem(rawPtr, e.uncompSize),
-            };
-            c_free(rawPtr);
-            decoded
-        } else {
-            Err(InvalidNpy("loadNpz: unsupported ZIP compression method " + intToStr(e.method)))
-        }
-    }) {
-        Err(msg) -> Err(IoError(msg)),
-        Ok(res) -> res,
-    }
+    withNpz(path, (arc) -> npzLoad(arc, member))

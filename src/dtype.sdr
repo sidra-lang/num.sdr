@@ -164,12 +164,13 @@ pub def checkedAddNonNegI64(a: Int64, b: Int64): Option Int64 =
 /// Decoupled from `.npy` encoding (`NpyCodec`) and transcendental math (`Real`)
 /// so downstream types can implement storage without artificial constraints.
 pub concept Scalar a {
-    scalarBytes: a -> Int
-    scalarZero: () -> a
-    scalarOne: () -> a
-    scalarReadLe: (ScopedPtr, Int64) -> a
-    scalarWriteLe: (ScopedPtr, Int64, a) -> Void
-    scalarToFloat64: a -> Float
+    def scalarBytes(x: a): Int
+    def scalarZero(): a
+    def scalarOne(): a
+    def scalarReadLe(p: ScopedPtr, byteOff: Int64): a
+    def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: a): Void
+    def scalarToFloat64(x: a): Float
+    def scalarToFloat32(x: a): Float32 = floatToF32(scalarToFloat64(x))
 }
 
 /// Element types with a canonical NumPy `.npy` binary representation.
@@ -214,6 +215,7 @@ pub instance Scalar Float32 {
     def scalarReadLe(p: ScopedPtr, byteOff: Int64): Float32 = scopedPtrReadF32Le64(p, byteOff)
     def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Float32): Void = scopedPtrWriteF32Le64(p, byteOff, v)
     def scalarToFloat64(x: Float32): Float = f32ToFloat(x)
+    def scalarToFloat32(x: Float32): Float32 = x
 }
 
 pub instance Scalar Int64 {
@@ -223,6 +225,7 @@ pub instance Scalar Int64 {
     def scalarReadLe(p: ScopedPtr, byteOff: Int64): Int64 = scopedPtrReadI64Le(p, byteOff)
     def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Int64): Void = scopedPtrWriteI64Le(p, byteOff, v)
     def scalarToFloat64(x: Int64): Float = i64ToFloat(x)
+    def scalarToFloat32(x: Int64): Float32 = intToF32(x)
 }
 
 instance Scalar Int32 {
@@ -234,6 +237,7 @@ instance Scalar Int32 {
     def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Int32): Void =
         scopedPtrWriteI32Le(scopedPtrOffset64(p, byteOff), 0, i32ToInt(v))
     def scalarToFloat64(x: Int32): Float = intToFloat(i32ToInt(x))
+    def scalarToFloat32(x: Int32): Float32 = intToF32(i32ToInt(x))
 }
 
 pub instance Scalar Bool {
@@ -245,6 +249,7 @@ pub instance Scalar Bool {
     def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Bool): Void =
         scopedPtrSetByte(scopedPtrOffset64(p, byteOff), 0, if (v) 1 else 0)
     def scalarToFloat64(x: Bool): Float = if (x) 1.0 else 0.0
+    def scalarToFloat32(x: Bool): Float32 = if (x) floatToF32(1.0) else floatToF32(0.0)
 }
 
 pub instance NpyCodec Float {

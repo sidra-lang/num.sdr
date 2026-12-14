@@ -17,11 +17,12 @@ Sidra-idiomatic CPU numerical arrays, BLAS/LAPACK linear algebra, NaN-aware stat
 
 - `num` (`src/num.sdr`) — Ergonomic top-level facade (`use num.*` + `|>`)
 - `num.dtype` — `Scalar`, `Real`, `DType`, `NumErr`, `Dof`, `Order`, `TieMethod`, NaN helpers
-- `num.array` — `NdArray a`, `MutNdArray a`, constructors, O(1) strided views, buffer interop
+- `num.array` — `NdArray a`, `MutNdArray a`, constructors, O(1) strided views, scoped pointer & buffer interop (`withContiguousPtr`, `withMutPtr`, SIMD `toFloat32` / `f32ToFloat64`)
 - `num.ops` — Elementwise arithmetic, unary/scalar pipelines, explicit row/col broadcasting, masks, IEEE-754 reductions
-- `num.linalg` — `BlasFloat` (`matmul`, `matvec`, `gramMatrix`, `blasDot`) + LAPACK (`solve`, `solveSpd`, `cholesky`, `choleskySolve`, `eigh`, `svd`, `lstsq`, `ridge`, `det`, `inv`)
+- `num.linalg` — `BlasFloat` (`matmul`, `matvec`, `gramMatrix`, `syrk`, `syrkUpdate`, `syrkInto`, `blasDot`) + LAPACK (`solve`, `solveSpd`, `solveSpdMany`, `cholesky`, `choleskySolve`, `choleskySolveMany`, `choleskySolveRows`, `eigh`, `svd`, `lstsq`, `olsResid`, `psdFactor`, `ridge`, `det`, `inv`) + zero-alloc raw-pointer BLAS-3/Cholesky kernels (`dsyrkRaw`, `ssyrkRaw`, `dgemmRaw`, `sgemmRaw`, `dpotrfRaw`, `dpotrsRaw`)
 - `num.stats` — NaN-aware reductions, `sort`/`argsort`, `quantile`/`median`, `rank`/`pctRank`, `corr`/`rankCorr`, 2D cross-sectional row ops (`demeanRows`, `zscoreRows`, `pctRankRows`), causal 1D rolling & EWM
-- `num.npy` — Pure-Sidra `.npy` v1.0/v2.0 reader & writer (`inspectNpy`, `loadNpy`, `saveNpy`)
+- `num.npy` — Pure-Sidra `.npy` v1.0/v2.0 & `.npz` reader/writer (`inspectNpy`, `loadNpy`, `saveNpy`, reusable `NpzArchive` with single `mmap`, O(1) CD index, single-pass direct Deflate inflate, and zero-boxing bulk `Ptr` copy/read primitives)
+- `num.simd` — Portable `std.simd` (`I8x16`/`F32x4`/`F64x2`) batch `f32 <-> f64` conversion, branchless quantized `Int8 <-> F32/F64` unpack/pack with optional sentinel substitution, and vectorized `F32x4`/`F64x2` buffer kernels
 
 ## Quickstart
 

@@ -12,6 +12,7 @@
 
 use std.list.{listLen}
 use std.str.{intToStr, i64ToStr}
+use sys.ffi.{withForeign, offset, readF64Le, writeF32Le}
 use num.dtype.{
     NumErr, ShapeMismatch, RankMismatch, AxisOutOfBounds, IndexOutOfBounds,
     InvalidShape, InvalidArgument, CapacityOverflow, NonContiguous,
@@ -19,6 +20,7 @@ use num.dtype.{
     Scalar, scalarBytes, scalarZero, scalarOne, scalarReadLe, scalarWriteLe,
     scalarToFloat64, Real, realNan
 }
+use num.simd.{f64ToF32Scoped, f32ToF64Scoped}
 
 /// Immutable N-dimensional strided numerical array backed by GC-finalized
 /// off-heap memory (`ForeignPtr`).
@@ -245,6 +247,25 @@ pub def storageBuf(a: NdArray a): ForeignPtr = a.buf
 
 /// Starting byte offset into `storageBuf(a)`.
 pub def byteOffset(a: NdArray a): Int64 = a.offset * intToI64(a.elemSize)
+
+/// Borrow a contiguous `NdArray a`'s underlying data as a `$Scoped` `ScopedPtr`
+/// (already offset to element 0) along with its element count `numel`, without copying.
+/// Fails with `NonContiguous` if `a` is not C-contiguous.
+///
+/// Safety: caller must treat the borrowed pointer as read-only to preserve `NdArray` immutability.
+pub def (NoScoped r) => withContiguousPtr(a: NdArray a, f: (ScopedPtr, Int) -> r): Result r NumErr =
+    if (!a.contiguous) {
+        Err(NonContiguous("withContiguousPtr: array is not C-contiguous (call contiguous first)"))
+    } else {
+        let bOff = a.offset * a.elemSize;
+        let n = a.numel;
+        Ok(withForeign(a.buf, (p) -> f(offset(p, bOff), n)))
+    }
+
+/// Borrow a `MutNdArray a`'s underlying contiguous buffer as a `$Scoped` `ScopedPtr`
+/// along with its element count `numel` for zero-boxing bulk reads/writes.
+pub def (NoScoped r) => withMutPtr(m: MutNdArray a, f: (ScopedPtr, Int) -> r): r =
+    withForeign(m.buf, (p) -> f(p, m.numel))
 
 /// Wrap an existing contiguous host `ForeignPtr` of known capacity `byteLen`
 /// as an `NdArray a` with zero copy.
@@ -755,23 +776,58 @@ pub def (Scalar a) => toFloat64(a: NdArray a): NdArray Float = {
 }
 
 /// Cast `NdArray Float` (f64) to `NdArray Float32` (f32) — ideal before zero-copy handoff to `tensor.sdr`.
+/// Uses SIMD `F64x2 -> F32x4` narrowing on contiguous arrays.
 pub def toFloat32(a: NdArray Float): NdArray Float32 = {
     let out: MutNdArray Float32 = match mutUninitShape(a.shape) {
         Ok(m) -> m,
         Err(_) -> panic("num.array.toFloat32: byte capacity overflow"),
     };
     let n = a.numel;
-    withForeignPtr(out.buf, (pd) ->
-        withForeignPtr(a.buf, (ps) -> {
-            let i = cell intToI64(0);
-            while (@i < n) {
-                let srcOff = logicalToElemOffset(a, @i) * intToI64(8);
-                let v = scopedPtrReadF64Le(ps, srcOff);
-                scopedPtrWriteF32Le64(pd, @i * intToI64(4), floatToF32(v));
-                i <- @i + intToI64(1)
-            }
-        })
-    );
+    if (n > 0) {
+        withForeign(out.buf, (pd) ->
+            withForeign(a.buf, (ps) -> {
+                if (a.contiguous) {
+                    f64ToF32Scoped(ps, a.offset * 8, pd, 0, n)
+                } else {
+                    let i = cell 0;
+                    while (@i < n) {
+                        let srcOff = logicalToElemOffset(a, @i) * 8;
+                        let v = readF64Le(ps, srcOff);
+                        writeF32Le(pd, @i * 4, floatToF32(v));
+                        i <- @i + 1
+                    }
+                }
+            })
+        )
+    } else ();
+    unsafeFreeze(out)
+}
+
+/// Fast SIMD widening cast of `NdArray Float32` (f32) to `NdArray Float` (f64).
+/// Uses `F32x4 -> F64x2` SIMD widening on contiguous arrays.
+pub def f32ToFloat64(a: NdArray Float32): NdArray Float = {
+    let out: MutNdArray Float = match mutUninitShape(a.shape) {
+        Ok(m) -> m,
+        Err(_) -> panic("num.array.f32ToFloat64: byte capacity overflow"),
+    };
+    let n = a.numel;
+    if (n > 0) {
+        withForeign(out.buf, (pd) ->
+            withForeign(a.buf, (ps) -> {
+                if (a.contiguous) {
+                    f32ToF64Scoped(ps, a.offset * 4, pd, 0, n)
+                } else {
+                    let i = cell 0;
+                    while (@i < n) {
+                        let srcOff = logicalToElemOffset(a, @i) * 4;
+                        let v = scalarReadLe(ps, srcOff);
+                        scalarWriteLe(pd, @i * 8, f32ToFloat(v));
+                        i <- @i + 1
+                    }
+                }
+            })
+        )
+    } else ();
     unsafeFreeze(out)
 }
 
