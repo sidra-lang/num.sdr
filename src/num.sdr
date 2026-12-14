@@ -19,10 +19,11 @@ pub use num.dtype.{
 pub use num.array.{
     NdArray, MutNdArray,
     ndim, size, len, lenChecked, dim, shapeList, isContiguous, formatShape,
+    withContiguousPtr, withMutPtr,
     mutFull, mutZeros, mutUninit, mutGetFlat, mutSetFlat, mutSet2d,
     freeze, thaw, contiguous,
     full, zeros, ones, fullNan, fromList, fromMutArray, toMutArray, vec, mat, arange, linspace, eye, fromFn2d,
-    toFloat64, toFloat32,
+    toFloat64, toFloat32, f32ToFloat64,
     get1, get2, getAt, toList,
     reshape, transpose2d, sliceAxis, sliceAxisStep, row, col, diagView
 }
@@ -38,8 +39,12 @@ pub use num.ops.{
 
 pub use num.linalg.{
     BlasFloat, Cholesky, Eigh, Svd, Lstsq, OlsResid,
-    matmul, matvec, gramMatrix, blasDot,
-    solve, solveSpd, cholesky, choleskySolve, eigh, svd, lstsq, olsResid, psdFactor, ridge, det, inv
+    matmul, matvec, gramMatrix, syrk, syrkUpdate, syrkInto, blasDot,
+    dsyrkRaw, ssyrkRaw, dgemmRaw, sgemmRaw,
+    mirrorUpperToLowerF64, mirrorLowerToUpperF64,
+    solve, solveSpd, solveSpdMany, cholesky, choleskySolve, choleskySolveMany, choleskySolveRows,
+    dpotrfRaw, dpotrsRaw,
+    eigh, svd, lstsq, olsResid, psdFactor, ridge, det, inv
 }
 
 pub use num.stats.{
@@ -52,7 +57,23 @@ pub use num.stats.{
 }
 
 pub use num.npy.{
-    NpyHeader, inspectNpy, loadNpy, saveNpy, listNpz, inspectNpz, loadNpz
+    NpyHeader, NpzArchive,
+    inspectNpy, loadNpy, saveNpy,
+    npyReadToF64Ptr, npyReadToF32Ptr,
+    npyCopy2dToF64Ptr, npyCopy2dToF32Ptr, npyCopyToF64Ptr, npyCopyToF32Ptr,
+    openNpz, closeNpz, withNpz, npzNames, npzHas, npzInspect, npzLoad,
+    npzLoadAsF64, npzLoadAsF32, npzReadToF64Ptr, npzReadToF32Ptr,
+    listNpz, inspectNpz, loadNpz
+}
+
+pub use num.simd.{
+    f32ToF64Ptr, f32ToF64Scoped, f64ToF32Ptr, f64ToF32Scoped,
+    unpackI8ToF32Ptr, unpackI8ToF32SentinelPtr,
+    unpackI8ToF64Ptr, unpackI8ToF64SentinelPtr,
+    packF32ToI8Ptr,
+    fillF32Ptr, fillF64Ptr, scaleF32Ptr, affineF32Ptr,
+    axpyF32Ptr, dotF32Ptr, sumF32Ptr, clampF32Ptr,
+    axpyF64Ptr, dotF64Ptr
 }
 
 /// Pipe operator for clean left-to-right numerical pipelines.

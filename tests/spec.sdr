@@ -2,11 +2,16 @@
 // regression probe test suite (`num.sdr`).
 
 use std.math.{abs}
-use std.str.{i64ToStr}
+use std.str.{intToStr, i64ToStr}
+use std.list.{listLen}
 use sys.fs.{removeFile}
 use sys.time.{monotonicNanos}
+use sys.ffi.{withForeign, offset, readI8, readF32Le, readF64Le, writeF32Le, writeF64Le, setByte, copyBytes}
 use num.*
 use num.array.{storageBuf, unsafeFromHostBuf, allocRawBytes}
+
+extern noalloc "malloc" def test_malloc(sz: Int): Ptr
+extern noalloc "free" def test_free(p: Ptr): Void
 
 extern "fopen" def test_fopen(path: String, mode: String): Ptr
 extern "fread" def test_fread(buf: ScopedPtr, size: Int64, count: Int64, stream: Ptr): Int64
@@ -812,6 +817,731 @@ def testNpzRoundtrip(): Void = {
     ()
 }
 
+// Wrap arbitrary-length payload into 1 or more valid RFC 1951 raw Deflate blocks (supports > 65535 bytes).
+def wrapRawDeflateMultiBlock(src: ForeignPtr, n: Int): (ForeignPtr, Int) = {
+    let maxBlk = 65535;
+    let nBlks = if (n == 0) 1 else (n + maxBlk - 1) / maxBlk;
+    let outLen = n + nBlks * 5;
+    let out = allocRawBytes(outLen);
+    withForeign(out, (pd) ->
+        withForeign(src, (ps) -> {
+            let sOff = cell 0;
+            let dOff = cell 0;
+            let b = cell 0;
+            while (@b < nBlks) {
+                let rem = n - @sOff;
+                let step = if (rem > maxBlk) maxBlk else rem;
+                let isLast = @b == nBlks - 1;
+                setByte(pd, @dOff, if (isLast) 1 else 0);
+                putU16Le(pd, @dOff + 1, step);
+                putU16Le(pd, @dOff + 3, 65535 - step);
+                if (step > 0) {
+                    copyBytes(pd, @dOff + 5, ps, @sOff, step)
+                } else ();
+                sOff <- @sOff + step;
+                dOff <- @dOff + 5 + step;
+                b <- @b + 1
+            }
+        })
+    );
+    (out, outLen)
+}
+
+data ZipSpecEntry {
+    zName: String,
+    zMethod: Int,
+    zPayload: ForeignPtr,
+    zCompLen: Int,
+    zUncompLen: Int,
+    zCrc: Int,
+}
+
+def writeMultiEntryZip(path: String, entries: List ZipSpecEntry): Void = {
+    let nEntries = listLen(entries);
+    let lfhOffsets = arrayNew(nEntries, 0);
+    let dataSize = cell 0;
+    let cdSize = cell 0;
+    let cur1 = cell entries;
+    let i1 = cell 0;
+    while (@i1 < nEntries) {
+        match @cur1 {
+            Cons(e, rest) -> {
+                arraySet(lfhOffsets, @i1, @dataSize);
+                let nl = strLen(e.zName);
+                dataSize <- @dataSize + 30 + nl + e.zCompLen;
+                cdSize <- @cdSize + 46 + nl;
+                cur1 <- rest;
+                i1 <- @i1 + 1
+            },
+            Nil -> { i1 <- nEntries },
+        }
+    };
+    let cdOff = @dataSize;
+    let total = cdOff + @cdSize + 22;
+    let buf = allocRawBytes(total);
+    withForeign(buf, (p) -> {
+        let cur2 = cell entries;
+        let i2 = cell 0;
+        let cdPos = cell cdOff;
+        while (@i2 < nEntries) {
+            match @cur2 {
+                Cons(e, rest) -> {
+                    let nl = strLen(e.zName);
+                    let lh = arrayGet(lfhOffsets, @i2);
+                    putU32Le(p, lh, 67324752);
+                    putU16Le(p, lh + 4, 20);
+                    putU16Le(p, lh + 6, 0);
+                    putU16Le(p, lh + 8, e.zMethod);
+                    putU32Le(p, lh + 14, e.zCrc);
+                    putU32Le(p, lh + 18, e.zCompLen);
+                    putU32Le(p, lh + 22, e.zUncompLen);
+                    putU16Le(p, lh + 26, nl);
+                    putU16Le(p, lh + 28, 0);
+                    copyStrToBuf(p, lh + 30, e.zName);
+                    copyBytesToBuf(p, lh + 30 + nl, e.zPayload, e.zCompLen);
+
+                    let c = @cdPos;
+                    putU32Le(p, c, 33639248);
+                    putU16Le(p, c + 4, 20);
+                    putU16Le(p, c + 6, 20);
+                    putU16Le(p, c + 8, 0);
+                    putU16Le(p, c + 10, e.zMethod);
+                    putU32Le(p, c + 16, e.zCrc);
+                    putU32Le(p, c + 20, e.zCompLen);
+                    putU32Le(p, c + 24, e.zUncompLen);
+                    putU16Le(p, c + 28, nl);
+                    putU16Le(p, c + 30, 0);
+                    putU16Le(p, c + 32, 0);
+                    putU16Le(p, c + 34, 0);
+                    putU32Le(p, c + 42, lh);
+                    copyStrToBuf(p, c + 46, e.zName);
+                    cdPos <- c + 46 + nl;
+                    cur2 <- rest;
+                    i2 <- @i2 + 1
+                },
+                Nil -> { i2 <- nEntries },
+            }
+        };
+        let eocdOff = cdOff + @cdSize;
+        putU32Le(p, eocdOff, 101010256);
+        putU16Le(p, eocdOff + 4, 0);
+        putU16Le(p, eocdOff + 6, 0);
+        putU16Le(p, eocdOff + 8, nEntries);
+        putU16Le(p, eocdOff + 10, nEntries);
+        putU32Le(p, eocdOff + 12, @cdSize);
+        putU32Le(p, eocdOff + 16, cdOff);
+        putU16Le(p, eocdOff + 20, 0)
+    });
+    let fp = test_fopen(path, "wb");
+    let _ = test_fwrite(buf, 1, total, fp);
+    let _ = test_fclose(fp);
+    ()
+}
+
+def makeLongHeaderNpyBytes(vals: List Float): (ForeignPtr, Int) = {
+    let n = listLen(vals);
+    let dict = "{'descr': '<f8', 'fortran_order': False, 'shape': (" + intToStr(n) + ",), }";
+    let dLen = strLen(dict);
+    // Pad header well past 256 bytes (320 total) to exercise live z_stream header growth.
+    let hdrLen = 310;
+    let total = 10 + hdrLen + n * 8;
+    let buf = allocRawBytes(total);
+    withForeign(buf, (p) -> {
+        setByte(p, 0, 147);
+        setByte(p, 1, 78);
+        setByte(p, 2, 85);
+        setByte(p, 3, 77);
+        setByte(p, 4, 80);
+        setByte(p, 5, 89);
+        setByte(p, 6, 1);
+        setByte(p, 7, 0);
+        putU16Le(p, 8, hdrLen);
+        copyStrToBuf(p, 10, dict);
+        let j = cell dLen;
+        while (@j < hdrLen - 1) {
+            setByte(p, 10 + @j, 32);
+            j <- @j + 1
+        };
+        setByte(p, 10 + hdrLen - 1, 10);
+        let cur = cell vals;
+        let idx = cell 0;
+        while (@idx < n) {
+            match @cur {
+                Cons(v, rest) -> {
+                    writeF64Le(p, 10 + hdrLen + @idx * 8, v);
+                    cur <- rest;
+                    idx <- @idx + 1
+                },
+                Nil -> { idx <- n },
+            }
+        }
+    });
+    (buf, total)
+}
+
+def makeFortranF64NpyBytes(rows: Int, cols: Int): (ForeignPtr, Int) = {
+    let dict = "{'descr': '<f8', 'fortran_order': True, 'shape': (" + intToStr(rows) + ", " + intToStr(cols) + "), }";
+    let dLen = strLen(dict);
+    let pad = (64 - ((10 + dLen + 1) % 64)) % 64;
+    let hdrLen = dLen + pad + 1;
+    let total = 10 + hdrLen + rows * cols * 8;
+    let buf = allocRawBytes(total);
+    withForeign(buf, (p) -> {
+        setByte(p, 0, 147);
+        setByte(p, 1, 78);
+        setByte(p, 2, 85);
+        setByte(p, 3, 77);
+        setByte(p, 4, 80);
+        setByte(p, 5, 89);
+        setByte(p, 6, 1);
+        setByte(p, 7, 0);
+        putU16Le(p, 8, hdrLen);
+        copyStrToBuf(p, 10, dict);
+        let j = cell dLen;
+        while (@j < hdrLen - 1) {
+            setByte(p, 10 + @j, 32);
+            j <- @j + 1
+        };
+        setByte(p, 10 + hdrLen - 1, 10);
+        // Column-major order: logical (r, c) stored at c * rows + r with value r*100 + c
+        let c = cell 0;
+        while (@c < cols) {
+            let r = cell 0;
+            while (@r < rows) {
+                writeF64Le(p, 10 + hdrLen + (@c * rows + @r) * 8, intToFloat(@r * 100 + @c));
+                r <- @r + 1
+            };
+            c <- @c + 1
+        }
+    });
+    (buf, total)
+}
+
+def testNpzArchiveAndBulkCopy(): Void = {
+    let tag = intToStr(monotonicNanos());
+    let tmpBig = "/tmp/sidra_num_big_" + tag + ".npy";
+    let tmpF32 = "/tmp/sidra_num_f32_" + tag + ".npy";
+    let tmpI64 = "/tmp/sidra_num_i64_" + tag + ".npy";
+    let tmpEmpty = "/tmp/sidra_num_empty_" + tag + ".npy";
+    let tmpFort = "/tmp/sidra_num_fort_" + tag + ".npy";
+    let npzMulti = "/tmp/sidra_num_multi_" + tag + ".npz";
+    let npzBadDefCrc = "/tmp/sidra_num_baddefcrc_" + tag + ".npz";
+
+    // Build members:
+    // 1) Large 256x64 f64 (> 131 KB, spans 3 Deflate blocks)
+    let bigArr = expectOk(fromFn2d(256, 64, (r, c) -> intToFloat(r) * 0.5 - intToFloat(c) * 0.125));
+    let _ = expectOk(saveNpy(tmpBig, bigArr));
+    let (bigRaw, bigLen) = readFileBytesTest(tmpBig);
+    let bigCrc = withForeign(bigRaw, (p) -> test_crc32(0, p, bigLen));
+    let (bigDef, bigDefLen) = wrapRawDeflateMultiBlock(bigRaw, bigLen);
+
+    // 2) Float32 2x3 Deflate
+    let f32Arr = toFloat32(expectOk(mat([[1.5, -2.25, 3.0], [4.5, 5.25, -6.0]])));
+    let _ = expectOk(saveNpy(tmpF32, f32Arr));
+    let (f32Raw, f32Len) = readFileBytesTest(tmpF32);
+    let f32Crc = withForeign(f32Raw, (p) -> test_crc32(0, p, f32Len));
+    let (f32Def, f32DefLen) = wrapRawDeflateMultiBlock(f32Raw, f32Len);
+
+    // 3) Int64 Stored + duplicate member name (last entry must win!)
+    let i64Old = vec([10, 20, 30]);
+    let i64New = vec([101, 202, 303]);
+    let _ = expectOk(saveNpy(tmpI64, i64Old));
+    let (i64OldRaw, i64OldLen) = readFileBytesTest(tmpI64);
+    let i64OldCrc = withForeign(i64OldRaw, (p) -> test_crc32(0, p, i64OldLen));
+    let _ = expectOk(saveNpy(tmpI64, i64New));
+    let (i64NewRaw, i64NewLen) = readFileBytesTest(tmpI64);
+    let i64NewCrc = withForeign(i64NewRaw, (p) -> test_crc32(0, p, i64NewLen));
+
+    // 4) Long header (> 256 bytes) Deflate
+    let (longRaw, longLen) = makeLongHeaderNpyBytes([7.25, -8.5, 9.75]);
+    let longCrc = withForeign(longRaw, (p) -> test_crc32(0, p, longLen));
+    let (longDef, longDefLen) = wrapRawDeflateMultiBlock(longRaw, longLen);
+
+    // 5) Fortran-order 3x4 f64 Deflate (also saved to standalone .npy)
+    let (fortRaw, fortLen) = makeFortranF64NpyBytes(3, 4);
+    let fortCrc = withForeign(fortRaw, (p) -> test_crc32(0, p, fortLen));
+    let (fortDef, fortDefLen) = wrapRawDeflateMultiBlock(fortRaw, fortLen);
+    let fpFort = test_fopen(tmpFort, "wb");
+    let _ = test_fwrite(fortRaw, 1, fortLen, fpFort);
+    let _ = test_fclose(fpFort);
+
+    // 6) Empty (0, 3) Deflate
+    writeRawNpyV1(tmpEmpty, "{'descr': '<f8', 'fortran_order': True, 'shape': (0, 3), }\n");
+    let (empRaw, empLen) = readFileBytesTest(tmpEmpty);
+    let empCrc = withForeign(empRaw, (p) -> test_crc32(0, p, empLen));
+    let (empDef, empDefLen) = wrapRawDeflateMultiBlock(empRaw, empLen);
+
+    writeMultiEntryZip(npzMulti, [
+        ZipSpecEntry { zName: "big.npy", zMethod: 8, zPayload: bigDef, zCompLen: bigDefLen, zUncompLen: bigLen, zCrc: bigCrc },
+        ZipSpecEntry { zName: "small32.npy", zMethod: 8, zPayload: f32Def, zCompLen: f32DefLen, zUncompLen: f32Len, zCrc: f32Crc },
+        ZipSpecEntry { zName: "ids.npy", zMethod: 0, zPayload: i64OldRaw, zCompLen: i64OldLen, zUncompLen: i64OldLen, zCrc: i64OldCrc },
+        ZipSpecEntry { zName: "ids.npy", zMethod: 0, zPayload: i64NewRaw, zCompLen: i64NewLen, zUncompLen: i64NewLen, zCrc: i64NewCrc },
+        ZipSpecEntry { zName: "longhdr.npy", zMethod: 8, zPayload: longDef, zCompLen: longDefLen, zUncompLen: longLen, zCrc: longCrc },
+        ZipSpecEntry { zName: "fort.npy", zMethod: 8, zPayload: fortDef, zCompLen: fortDefLen, zUncompLen: fortLen, zCrc: fortCrc },
+        ZipSpecEntry { zName: "empty.npy", zMethod: 8, zPayload: empDef, zCompLen: empDefLen, zUncompLen: empLen, zCrc: empCrc },
+    ]);
+
+    // Test openNpz / npzNames / npzHas / npzInspect / npzLoad / npzLoadAsF64 / npzLoadAsF32 / closeNpz
+    let arc = expectOk(openNpz(npzMulti));
+    assert(listLen(expectOk(npzNames(arc))) == 7);
+    assert(npzHas(arc, "big"));
+    assert(npzHas(arc, "big.npy"));
+    assert(!npzHas(arc, "nonexistent"));
+
+    let bigHdr = expectOk(npzInspect(arc, "big"));
+    assert(bigHdr.dtype == F64);
+    let bigLoaded: NdArray Float = expectOk(npzLoad(arc, "big"));
+    assert(expectOk(dim(bigLoaded, 0)) == 256);
+    assert(expectOk(dim(bigLoaded, 1)) == 64);
+    assert(approx(expectOk(get2(bigLoaded, 0, 0)), 0.0, 1.0e-12));
+    assert(approx(expectOk(get2(bigLoaded, 255, 63)), 255.0 * 0.5 - 63.0 * 0.125, 1.0e-12));
+
+    // Duplicate member: last wins
+    let idsLoaded: NdArray Int64 = expectOk(npzLoad(arc, "ids"));
+    assert(expectOk(get1(idsLoaded, 0)) == 101);
+    assert(expectOk(get1(idsLoaded, 2)) == 303);
+
+    // Long header > 256B Deflate
+    let lhHdr = expectOk(npzInspect(arc, "longhdr"));
+    assert(lhHdr.dtype == F64);
+    let lhArr: NdArray Float = expectOk(npzLoad(arc, "longhdr"));
+    assert(approx(expectOk(get1(lhArr, 0)), 7.25, 1.0e-12));
+    assert(approx(expectOk(get1(lhArr, 2)), 9.75, 1.0e-12));
+
+    // Empty Deflate (0, 3) Fortran-order -> contiguous
+    let empArr: NdArray Float = expectOk(npzLoad(arc, "empty"));
+    assert(isContiguous(empArr));
+    assert(size(empArr) == 0);
+
+    // npzLoadAsF64 / npzLoadAsF32 cross-dtype & Fortran-order conversion
+    let f32AsF64 = expectOk(npzLoadAsF64(arc, "small32"));
+    assert(approx(expectOk(get2(f32AsF64, 0, 1)), -2.25, 1.0e-6));
+    assert(approx(expectOk(get2(f32AsF64, 1, 2)), -6.0, 1.0e-6));
+
+    let idsAsF64 = expectOk(npzLoadAsF64(arc, "ids"));
+    assert(approx(expectOk(get1(idsAsF64, 1)), 202.0, 1.0e-12));
+
+    let fortAsF64 = expectOk(npzLoadAsF64(arc, "fort"));
+    assert(isContiguous(fortAsF64));
+    assert(approx(expectOk(get2(fortAsF64, 2, 3)), 203.0, 1.0e-12));
+    assert(approx(expectOk(get2(fortAsF64, 1, 2)), 102.0, 1.0e-12));
+
+    let bigAsF32 = expectOk(npzLoadAsF32(arc, "big"));
+    assert(approx(f32ToFloat(expectOk(get2(bigAsF32, 200, 16))), 200.0 * 0.5 - 16.0 * 0.125, 1.0e-4));
+
+    // Direct-to-Ptr zero-allocation inflate (`npzReadToF64Ptr` & `npzReadToF32Ptr`)
+    let pBig = test_malloc(256 * 64 * 8);
+    let hBigRead = expectOk(npzReadToF64Ptr(arc, "big", pBig, 256 * 64));
+    assert(hBigRead.dtype == F64);
+    assert(approx(readF64Le(pBig, (255 * 64 + 63) * 8), 255.0 * 0.5 - 63.0 * 0.125, 1.0e-12));
+    assert(expectErr(npzReadToF64Ptr(arc, "big", pBig, 100)));
+    test_free(pBig);
+
+    let pSmallF32 = test_malloc(6 * 4);
+    let _ = expectOk(npzReadToF32Ptr(arc, "small32", pSmallF32, 6));
+    assert(approx(f32ToFloat(readF32Le(pSmallF32, 5 * 4)), -6.0, 1.0e-5));
+    let _ = expectOk(npzReadToF32Ptr(arc, "fort", pSmallF32, 6) |> (r) -> {
+        // 6 < 12 -> must fail with CapacityOverflow!
+        assert(expectErr(r));
+        Ok(())
+    });
+    test_free(pSmallF32);
+
+    // Close archive (idempotent) -> subsequent ops return Err / false
+    closeNpz(arc);
+    closeNpz(arc);
+    assert(!npzHas(arc, "big"));
+    assert(expectErr(npzNames(arc)));
+    assert(expectErr(npzInspect(arc, "big")));
+    let closedLoad: Result (NdArray Float) NumErr = npzLoad(arc, "big");
+    assert(expectErr(closedLoad));
+
+    // withNpz RAII combinator
+    let vRa = expectOk(withNpz(npzMulti, (a) -> {
+        let arr: NdArray Float = npzLoad(a, "longhdr")?;
+        get1(arr, 1)
+    }));
+    assert(approx(vRa, -8.5, 1.0e-12));
+
+    // Standalone npyReadToF64Ptr / npyReadToF32Ptr (Fortran-order + f32)
+    let pFort = test_malloc(12 * 8);
+    let _ = expectOk(npyReadToF64Ptr(tmpFort, pFort, 12));
+    assert(approx(readF64Le(pFort, (2 * 4 + 3) * 8), 203.0, 1.0e-12));
+    assert(approx(readF64Le(pFort, (0 * 4 + 3) * 8), 3.0, 1.0e-12));
+    test_free(pFort);
+
+    let pFort32 = test_malloc(12 * 4);
+    let _ = expectOk(npyReadToF32Ptr(tmpFort, pFort32, 12));
+    assert(approx(f32ToFloat(readF32Le(pFort32, (2 * 4 + 1) * 4)), 201.0, 1.0e-5));
+    test_free(pFort32);
+
+    // Zero-boxing bulk copy primitives (contiguous, transposed, padded row stride)
+    let src2d = expectOk(mat([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]));
+    let srcT = expectOk(transpose2d(src2d)); // [3, 2], non-contiguous
+    let pCopy = test_malloc(3 * 4 * 8); // padded stride 4
+    let _ = expectOk(npyCopy2dToF64Ptr(srcT, pCopy, 4));
+    assert(approx(readF64Le(pCopy, (0 * 4 + 0) * 8), 1.0, 1.0e-12));
+    assert(approx(readF64Le(pCopy, (0 * 4 + 1) * 8), 4.0, 1.0e-12));
+    assert(approx(readF64Le(pCopy, (2 * 4 + 1) * 8), 6.0, 1.0e-12));
+    assert(expectErr(npyCopy2dToF64Ptr(srcT, pCopy, 1)));
+    let _ = expectOk(npyCopyToF64Ptr(srcT, pCopy, 6));
+    assert(approx(readF64Le(pCopy, 5 * 8), 6.0, 1.0e-12));
+    test_free(pCopy);
+
+    let pCopy32 = test_malloc(3 * 4 * 4);
+    let _ = expectOk(npyCopy2dToF32Ptr(srcT, pCopy32, 4));
+    assert(approx(f32ToFloat(readF32Le(pCopy32, (1 * 4 + 1) * 4)), 5.0, 1.0e-5));
+    let _ = expectOk(npyCopyToF32Ptr(src2d, pCopy32, 6));
+    assert(approx(f32ToFloat(readF32Le(pCopy32, 4 * 4)), 5.0, 1.0e-5));
+    test_free(pCopy32);
+
+    // withContiguousPtr / withMutPtr
+    let sumContig = expectOk(withContiguousPtr(src2d, (sp, n) -> {
+        assert(n == 6);
+        readF64Le(sp, 0) + readF64Le(sp, 5 * 8)
+    }));
+    assert(approx(sumContig, 7.0, 1.0e-12));
+    assert(expectErr(withContiguousPtr(srcT, (_sp, n) -> n)));
+
+    // Deflate CRC mismatch must be rejected cleanly
+    writeSingleEntryZip(npzBadDefCrc, "big.npy", 8, bigDef, bigDefLen, bigLen, bigCrc ^ 1, -1);
+    let badDefRes: Result (NdArray Float) NumErr = loadNpz(npzBadDefCrc, "big");
+    assert(expectErr(badDefRes));
+
+    let _ = removeFile(tmpBig);
+    let _ = removeFile(tmpF32);
+    let _ = removeFile(tmpI64);
+    let _ = removeFile(tmpEmpty);
+    let _ = removeFile(tmpFort);
+    let _ = removeFile(npzMulti);
+    let _ = removeFile(npzBadDefCrc);
+    ()
+}
+
+def testBlas3SyrkAndDpotrs(): Void = {
+    // 1. syrk(A, false) == A @ A^T and syrk(A, true) == A^T @ A (Float & Float32)
+    let a = expectOk(fromFn2d(7, 4, (r, c) -> intToFloat((r * 5 - c * 3) % 11) * 0.25 + 0.5));
+    let aT = expectOk(transpose2d(a));
+    let refAAT = expectOk(matmul(a, aT));
+    let refATA = expectOk(matmul(aT, a));
+    let syAAT = expectOk(syrk(a, false));
+    let syATA = expectOk(syrk(a, true));
+
+    let r = cell 0;
+    while (@r < 7) {
+        let c = cell 0;
+        while (@c < 7) {
+            assert(approx(expectOk(get2(syAAT, @r, @c)), expectOk(get2(refAAT, @r, @c)), 1.0e-11));
+            c <- @c + 1
+        };
+        r <- @r + 1
+    };
+    r <- 0;
+    while (@r < 4) {
+        let c = cell 0;
+        while (@c < 4) {
+            assert(approx(expectOk(get2(syATA, @r, @c)), expectOk(get2(refATA, @r, @c)), 1.0e-11));
+            c <- @c + 1
+        };
+        r <- @r + 1
+    };
+
+    // Float32 syrk
+    let a32 = toFloat32(a);
+    let sy32 = expectOk(syrk(a32, true));
+    let ref32 = expectOk(matmul(expectOk(transpose2d(a32)), a32));
+    assert(approx(f32ToFloat(expectOk(get2(sy32, 3, 1))), f32ToFloat(expectOk(get2(ref32, 3, 1))), 1.0e-4));
+
+    // 2. syrkUpdate & syrkInto multi-batch accumulation
+    let cInit = expectOk(eye(4));
+    let syUpd = expectOk(syrkUpdate(a, true, 2.0, 3.0, cInit));
+    let expected00 = 2.0 * expectOk(get2(refATA, 0, 0)) + 3.0;
+    let expected21 = 2.0 * expectOk(get2(refATA, 2, 1));
+    assert(approx(expectOk(get2(syUpd, 0, 0)), expected00, 1.0e-11));
+    assert(approx(expectOk(get2(syUpd, 2, 1)), expected21, 1.0e-11));
+    assert(approx(expectOk(get2(syUpd, 1, 2)), expected21, 1.0e-11));
+
+    // Empty k == 0 edge case (must scale C by beta without BLAS lda=0 abort)
+    let emptyA: NdArray Float = expectOk(zeros([4, 0]));
+    let syZeroK = expectOk(syrkUpdate(emptyA, false, 1.0, 5.0, cInit));
+    assert(approx(expectOk(get2(syZeroK, 2, 2)), 5.0, 1.0e-12));
+    assert(approx(expectOk(get2(syZeroK, 0, 1)), 0.0, 1.0e-12));
+
+    // Split a[0..3] and a[3..7], accumulate via syrkInto
+    let b1 = expectOk(sliceAxis(a, 0, 0, 3));
+    let b2 = expectOk(sliceAxis(a, 0, 3, 7));
+    let accMut: MutNdArray Float = expectOk(mutZeros([4, 4]));
+    let _ = expectOk(syrkInto(b1, true, 1.0, 0.0, accMut, false));
+    let _ = expectOk(syrkInto(b2, true, 1.0, 1.0, accMut, true));
+    let accFrozen = freeze(accMut);
+    r <- 0;
+    while (@r < 4) {
+        let c = cell 0;
+        while (@c < 4) {
+            assert(approx(expectOk(get2(accFrozen, @r, @c)), expectOk(get2(refATA, @r, @c)), 1.0e-11));
+            c <- @c + 1
+        };
+        r <- @r + 1
+    };
+
+    // 3. choleskySolveMany / choleskySolveRows / solveSpdMany vs single-column choleskySolve
+    let spd = expectOk(add(syATA, scale(cInit, 2.5)));
+    let chol = expectOk(cholesky(spd));
+    let rhsMat = expectOk(fromFn2d(4, 5, (ri, ci) -> intToFloat(ri * 3 - ci * 2 + 1) * 0.5));
+    let solMany = expectOk(choleskySolveMany(chol, rhsMat));
+    let solSpdMany = expectOk(solveSpdMany(spd, rhsMat));
+    let solRows = expectOk(choleskySolveRows(chol, expectOk(transpose2d(rhsMat))));
+
+    let colIdx = cell 0;
+    while (@colIdx < 5) {
+        let bCol = expectOk(col(rhsMat, @colIdx));
+        let solSingle = expectOk(choleskySolve(chol, bCol));
+        let ri = cell 0;
+        while (@ri < 4) {
+            let refV = expectOk(get1(solSingle, @ri));
+            assert(approx(expectOk(get2(solMany, @ri, @colIdx)), refV, 1.0e-12));
+            assert(approx(expectOk(get2(solSpdMany, @ri, @colIdx)), refV, 1.0e-12));
+            assert(approx(expectOk(get2(solRows, @colIdx, @ri)), refV, 1.0e-12));
+            ri <- @ri + 1
+        };
+        colIdx <- @colIdx + 1
+    };
+
+    // Verify A @ X == B
+    let reconB = expectOk(matmul(spd, solMany));
+    r <- 0;
+    while (@r < 4) {
+        let c = cell 0;
+        while (@c < 5) {
+            assert(approx(expectOk(get2(reconB, @r, @c)), expectOk(get2(rhsMat, @r, @c)), 1.0e-11));
+            c <- @c + 1
+        };
+        r <- @r + 1
+    };
+
+    // Empty nrhs == 0
+    let emptyB: NdArray Float = expectOk(zeros([4, 0]));
+    let emptySol = expectOk(choleskySolveMany(chol, emptyB));
+    assert(expectOk(dim(emptySol, 0)) == 4);
+    assert(expectOk(dim(emptySol, 1)) == 0);
+
+    // Non-SPD rejected by solveSpdMany
+    let nonSpd = expectOk(mat([[1.0, 3.0], [3.0, 1.0]]));
+    assert(expectErr(solveSpdMany(nonSpd, expectOk(eye(2)))));
+
+    // 4. Full zero-alloc raw Ptr BLAS-3 pipeline: dsyrkRaw -> ridge -> dpotrfRaw -> dpotrsRaw
+    //    Test BOTH upperRowMajor = true AND upperRowMajor = false!
+    let pA = test_malloc(7 * 4 * 8);
+    let _ = expectOk(npyCopy2dToF64Ptr(a, pA, 4));
+    let pG = test_malloc(4 * 4 * 8);
+    let pB = test_malloc(5 * 4 * 8); // 5 RHS columns of length 4 (col-major [4, 5] == row-major [5, 4])
+
+    // (a) upperRowMajor = true
+    let _ = expectOk(dsyrkRaw(true, true, 4, 7, 1.0, pA, 4, 0.0, pG, 4));
+    let dIdx = cell 0;
+    while (@dIdx < 4) {
+        let off = (@dIdx * 4 + @dIdx) * 8;
+        writeF64Le(pG, off, readF64Le(pG, off) + 2.5);
+        dIdx <- @dIdx + 1
+    };
+    let _ = expectOk(dpotrfRaw(true, 4, pG, 4));
+    let _ = expectOk(npyCopy2dToF64Ptr(expectOk(transpose2d(rhsMat)), pB, 4));
+    let _ = expectOk(dpotrsRaw(true, 4, 5, pG, 4, pB, 4));
+    colIdx <- 0;
+    while (@colIdx < 5) {
+        let ri = cell 0;
+        while (@ri < 4) {
+            assert(approx(readF64Le(pB, (@colIdx * 4 + @ri) * 8), expectOk(get2(solMany, @ri, @colIdx)), 1.0e-12));
+            ri <- @ri + 1
+        };
+        colIdx <- @colIdx + 1
+    };
+
+    // (b) upperRowMajor = false
+    let _ = expectOk(dsyrkRaw(false, true, 4, 7, 1.0, pA, 4, 0.0, pG, 4));
+    dIdx <- 0;
+    while (@dIdx < 4) {
+        let off = (@dIdx * 4 + @dIdx) * 8;
+        writeF64Le(pG, off, readF64Le(pG, off) + 2.5);
+        dIdx <- @dIdx + 1
+    };
+    let _ = expectOk(dpotrfRaw(false, 4, pG, 4));
+    let _ = expectOk(npyCopy2dToF64Ptr(expectOk(transpose2d(rhsMat)), pB, 4));
+    let _ = expectOk(dpotrsRaw(false, 4, 5, pG, 4, pB, 4));
+    colIdx <- 0;
+    while (@colIdx < 5) {
+        let ri = cell 0;
+        while (@ri < 4) {
+            assert(approx(readF64Le(pB, (@colIdx * 4 + @ri) * 8), expectOk(get2(solMany, @ri, @colIdx)), 1.0e-12));
+            ri <- @ri + 1
+        };
+        colIdx <- @colIdx + 1
+    };
+
+    // dgemmRaw & mirror helpers
+    let pOut = test_malloc(4 * 4 * 8);
+    let _ = expectOk(dgemmRaw(true, false, 4, 4, 7, 1.0, pA, 4, pA, 4, 0.0, pOut, 4));
+    assert(approx(readF64Le(pOut, (3 * 4 + 1) * 8), expectOk(get2(refATA, 3, 1)), 1.0e-11));
+
+    let _ = expectOk(dsyrkRaw(true, true, 4, 7, 1.0, pA, 4, 0.0, pG, 4));
+    mirrorUpperToLowerF64(pG, 4, 4);
+    assert(approx(readF64Le(pG, (3 * 4 + 1) * 8), expectOk(get2(refATA, 3, 1)), 1.0e-11));
+
+    // Invalid stride rejected
+    assert(expectErr(dsyrkRaw(true, true, 4, 7, 1.0, pA, 2, 0.0, pG, 4)));
+    assert(expectErr(dpotrfRaw(true, 4, pG, 2)));
+    assert(expectErr(dpotrsRaw(true, 4, 5, pG, 4, pB, 2)));
+
+    test_free(pA);
+    test_free(pG);
+    test_free(pB);
+    test_free(pOut);
+    ()
+}
+
+def testSimdPrimitives(): Void = {
+    let lens = [0, 1, 3, 4, 5, 15, 16, 17, 31, 32, 33, 137];
+    let curLen = cell lens;
+    while (match @curLen { Cons(_, _) -> true, Nil -> false }) {
+        let n = match @curLen { Cons(h, _) -> h, Nil -> 0 };
+        curLen <- match @curLen { Cons(_, t) -> t, Nil -> Nil };
+
+        let sz = if (n > 0) n else 1;
+        let pI8 = test_malloc(sz);
+        let pF32 = test_malloc(sz * 4);
+        let pF32b = test_malloc(sz * 4);
+        let pF64 = test_malloc(sz * 8);
+        let pF64b = test_malloc(sz * 8);
+
+        // Populate signed Int8 across full [-128..127] with explicit -128 sentinels
+        let i = cell 0;
+        while (@i < n) {
+            let k = @i;
+            let q = if (k % 11 == 0) -128 else ((k * 29) % 255) - 127;
+            setByte(pI8, k, q);
+            i <- k + 1
+        };
+
+        let sc32 = floatToF32(4.5 / 127.0);
+        let bi32 = floatToF32(-0.125);
+        let sc64 = 4.5 / 127.0;
+        let bi64 = -0.125;
+
+        // 1. unpackI8ToF32Ptr
+        unpackI8ToF32Ptr(pI8, pF32, n, sc32, bi32);
+        i <- 0;
+        while (@i < n) {
+            let k = @i;
+            let q = readI8(pI8, k);
+            let exp32 = floatToF32(intToFloat(q)) * sc32 + bi32;
+            assert(approx(f32ToFloat(readF32Le(pF32, k * 4)), f32ToFloat(exp32), 1.0e-5));
+            i <- k + 1
+        };
+
+        // 2. unpackI8ToF32SentinelPtr (NaN sentinel)
+        unpackI8ToF32SentinelPtr(pI8, pF32, n, sc32, bi32, -128, nan32());
+        i <- 0;
+        while (@i < n) {
+            let k = @i;
+            let q = readI8(pI8, k);
+            let got = readF32Le(pF32, k * 4);
+            if (q == -128) assert(isNan32(got))
+            else {
+                let exp32 = floatToF32(intToFloat(q)) * sc32 + bi32;
+                assert(approx(f32ToFloat(got), f32ToFloat(exp32), 1.0e-5))
+            };
+            i <- k + 1
+        };
+
+        // 3. unpackI8ToF64Ptr & unpackI8ToF64SentinelPtr
+        unpackI8ToF64Ptr(pI8, pF64, n, sc64, bi64);
+        i <- 0;
+        while (@i < n) {
+            let k = @i;
+            let q = readI8(pI8, k);
+            assert(approx(readF64Le(pF64, k * 8), intToFloat(q) * sc64 + bi64, 1.0e-14));
+            i <- k + 1
+        };
+
+        unpackI8ToF64SentinelPtr(pI8, pF64, n, sc64, bi64, -128, nan64());
+        i <- 0;
+        while (@i < n) {
+            let k = @i;
+            let q = readI8(pI8, k);
+            let got = readF64Le(pF64, k * 8);
+            if (q == -128) assert(isNan64(got))
+            else assert(approx(got, intToFloat(q) * sc64 + bi64, 1.0e-14));
+            i <- k + 1
+        };
+
+        // 4. f32ToF64Ptr and f64ToF32Ptr
+        unpackI8ToF32SentinelPtr(pI8, pF32, n, sc32, floatToF32(0.0), -128, floatToF32(0.0));
+        f32ToF64Ptr(pF32, pF64, n);
+        f64ToF32Ptr(pF64, pF32b, n);
+        i <- 0;
+        while (@i < n) {
+            let k = @i;
+            let orig = readF32Le(pF32, k * 4);
+            assert(approx(readF64Le(pF64, k * 8), f32ToFloat(orig), 1.0e-12));
+            assert(readF32Le(pF32b, k * 4) == orig);
+            i <- k + 1
+        };
+
+        // 5. packF32ToI8Ptr roundtrip (including NaN -> -128 and clamping)
+        unpackI8ToF32SentinelPtr(pI8, pF32, n, sc32, floatToF32(0.0), -128, nan32());
+        let pPacked = test_malloc(sz);
+        packF32ToI8Ptr(pF32, pPacked, n, floatToF32(127.0 / 4.5), -127, 127, -128);
+        i <- 0;
+        while (@i < n) {
+            let k = @i;
+            assert(readI8(pPacked, k) == readI8(pI8, k));
+            i <- k + 1
+        };
+        test_free(pPacked);
+
+        // 6. fill, scale (in-place), affine (in-place), axpy, dot, sum, clamp (NaN-preserving)
+        fillF32Ptr(pF32, n, floatToF32(2.0));
+        fillF32Ptr(pF32b, n, floatToF32(3.0));
+        scaleF32Ptr(pF32, pF32, n, floatToF32(1.5)); // all 3.0
+        axpyF32Ptr(pF32b, pF32, n, floatToF32(0.5)); // all 4.5
+        affineF32Ptr(pF32, pF32, n, floatToF32(2.0), floatToF32(-1.0)); // all 8.0
+        assert(approx(f32ToFloat(sumF32Ptr(pF32, n)), intToFloat(n) * 8.0, 1.0e-3));
+        assert(approx(f32ToFloat(dotF32Ptr(pF32, pF32b, n)), intToFloat(n) * 24.0, 1.0e-3));
+
+        if (n > 0) {
+            writeF32Le(pF32, 0, nan32());
+            if (n > 1) writeF32Le(pF32, 4, floatToF32(-10.0)) else ();
+            if (n > 2) writeF32Le(pF32, 8, floatToF32(10.0)) else ();
+            clampF32Ptr(pF32, pF32, n, floatToF32(-1.0), floatToF32(1.0));
+            assert(isNan32(readF32Le(pF32, 0)));
+            if (n > 1) assert(approx(f32ToFloat(readF32Le(pF32, 4)), -1.0, 1.0e-6)) else ();
+            if (n > 2) assert(approx(f32ToFloat(readF32Le(pF32, 8)), 1.0, 1.0e-6)) else ()
+        } else ();
+
+        fillF64Ptr(pF64, n, 2.0);
+        fillF64Ptr(pF64b, n, 3.0);
+        axpyF64Ptr(pF64b, pF64, n, 0.5); // all 3.5
+        assert(approx(dotF64Ptr(pF64, pF64b, n), intToFloat(n) * 10.5, 1.0e-10));
+
+        test_free(pI8);
+        test_free(pF32);
+        test_free(pF32b);
+        test_free(pF64);
+        test_free(pF64b)
+    };
+
+    // High-level SIMD toFloat32 / f32ToFloat64 (contiguous + transposed)
+    let m64 = expectOk(fromFn2d(19, 13, (r, c) -> intToFloat(r * 7 - c * 3) * 0.25));
+    let m32 = toFloat32(m64);
+    let m64Back = f32ToFloat64(m32);
+    assert(approx(expectOk(get2(m64Back, 18, 12)), expectOk(get2(m64, 18, 12)), 1.0e-6));
+    let m32T = toFloat32(expectOk(transpose2d(m64)));
+    let m64TBack = f32ToFloat64(expectOk(transpose2d(m32)));
+    assert(approx(f32ToFloat(expectOk(get2(m32T, 12, 18))), expectOk(get2(m64, 18, 12)), 1.0e-6));
+    assert(approx(expectOk(get2(m64TBack, 12, 18)), expectOk(get2(m64, 18, 12)), 1.0e-6));
+    ()
+}
+
 def main(): Void = {
     testArrayViewsAndImmutability();
     testOpsAndBroadcasting();
@@ -820,5 +1550,8 @@ def main(): Void = {
     testNpyRoundtrip();
     testV02Features();
     testNpzRoundtrip();
+    testNpzArchiveAndBulkCopy();
+    testBlas3SyrkAndDpotrs();
+    testSimdPrimitives();
     printLn("num.sdr: all tests passed!")
 }
