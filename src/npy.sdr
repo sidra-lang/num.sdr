@@ -28,7 +28,8 @@ use sys.ffi.{
 use num.dtype.{
     DType, F64, F32, I64, I32, Bool8, dtypeDescr, dtypeBytes,
     NumErr, DTypeMismatch, InvalidNpy, IoError, CapacityOverflow, RankMismatch, InvalidArgument,
-    i32MaxVal, Scalar, NpyCodec, npyDType, scalarZero, scalarBytes, scalarReadLe, scalarToFloat64
+    i32MaxVal, Scalar, NpyCodec, npyDType, scalarZero, scalarBytes, scalarReadLe,
+    scalarToFloat64, scalarToFloat32
 }
 use num.array.{
     NdArray, NdArrayRepr, contiguous, validateShape, allocRawBytesChecked,
@@ -454,9 +455,9 @@ def readTypedElemAsF64(dt: DType, src: Ptr, elemIdx: Int): Float = match dt {
 def readTypedElemAsF32(dt: DType, src: Ptr, elemIdx: Int): Float32 = match dt {
     F32 -> readF32Le(src, elemIdx * 4),
     F64 -> floatToF32(readF64Le(src, elemIdx * 8)),
-    I64 -> floatToF32(intToFloat(readI64Le(src, elemIdx * 8))),
-    I32 -> floatToF32(intToFloat(readI32Le(src, elemIdx * 4))),
-    Bool8 -> floatToF32(if (byteAt(src, elemIdx) != 0) 1.0 else 0.0),
+    I64 -> intToF32(readI64Le(src, elemIdx * 8)),
+    I32 -> intToF32(readI32Le(src, elemIdx * 4)),
+    Bool8 -> if (byteAt(src, elemIdx) != 0) floatToF32(1.0) else floatToF32(0.0),
 }
 
 // Compute column-major element index corresponding to row-major flat index `flatIdx`.
@@ -561,7 +562,7 @@ def convertPayloadToF32Ptr(
                 let i = cell 0;
                 while (@i < numel) {
                     let k = @i;
-                    writeF32Le(dst, k * 4, floatToF32(intToFloat(readI64Le(src, k * 8))));
+                    writeF32Le(dst, k * 4, intToF32(readI64Le(src, k * 8)));
                     i <- k + 1
                 }
             },
@@ -569,7 +570,7 @@ def convertPayloadToF32Ptr(
                 let i = cell 0;
                 while (@i < numel) {
                     let k = @i;
-                    writeF32Le(dst, k * 4, floatToF32(intToFloat(readI32Le(src, k * 4))));
+                    writeF32Le(dst, k * 4, intToF32(readI32Le(src, k * 4)));
                     i <- k + 1
                 }
             },
@@ -577,7 +578,7 @@ def convertPayloadToF32Ptr(
                 let i = cell 0;
                 while (@i < numel) {
                     let k = @i;
-                    writeF32Le(dst, k * 4, floatToF32(if (byteAt(src, k) != 0) 1.0 else 0.0));
+                    writeF32Le(dst, k * 4, if (byteAt(src, k) != 0) floatToF32(1.0) else floatToF32(0.0));
                     i <- k + 1
                 }
             },
@@ -648,8 +649,9 @@ pub def (NpyCodec a) => loadNpy(path: String): Result (NdArray a) NumErr =
     })
 
 /// Load a `.npy` file directly into caller-owned contiguous `Float` (`f64`) memory `dst`
-/// (with `dstCapacity` in elements), converting any supported dtype and Fortran layout
-/// in a single zero-boxing pass. Returns the parsed `NpyHeader`.
+/// (`dstCapacity` in elements), converting any supported dtype and Fortran layout into
+/// C-order in a single zero-boxing pass. Returns the parsed `NpyHeader`.
+/// On `Err`, contents of `dst` are unspecified.
 pub def npyReadToF64Ptr(path: String, dst: Ptr, dstCapacity: Int): Result NpyHeader NumErr =
     withMappedFile(path, (ptrOpt, fileLen) -> match ptrOpt {
         None -> Err(InvalidNpy("file too short to be .npy")),
@@ -669,8 +671,9 @@ pub def npyReadToF64Ptr(path: String, dst: Ptr, dstCapacity: Int): Result NpyHea
     })
 
 /// Load a `.npy` file directly into caller-owned contiguous `Float32` (`f32`) memory `dst`
-/// (with `dstCapacity` in elements), converting any supported dtype and Fortran layout
-/// in a single zero-boxing pass. Returns the parsed `NpyHeader`.
+/// (`dstCapacity` in elements), converting any supported dtype (with direct single-rounding
+/// `Int64 -> Float32`) and Fortran layout into C-order in a single zero-boxing pass.
+/// Returns the parsed `NpyHeader`. On `Err`, contents of `dst` are unspecified.
 pub def npyReadToF32Ptr(path: String, dst: Ptr, dstCapacity: Int): Result NpyHeader NumErr =
     withMappedFile(path, (ptrOpt, fileLen) -> match ptrOpt {
         None -> Err(InvalidNpy("file too short to be .npy")),
@@ -694,8 +697,11 @@ pub def npyReadToF32Ptr(path: String, dst: Ptr, dstCapacity: Int): Result NpyHea
 // ============================================================================
 
 /// Zero-boxing bulk copy of a 2D `NdArray a` (C-order or strided/Fortran-order) into
-/// row-major `Float` (`f64`) memory at `dst` with row stride `dstRowStride` (in elements,
-/// `>= cols`). Hoists `withForeign` outside all loops with zero per-element `Result` boxing.
+/// row-major `Float` (`f64`) memory at `dst` with row stride `dstRowStride` (in `Float`
+/// elements, `>= cols`).
+/// Preconditions: `dst` must not overlap `arr`'s backing storage, and for non-empty
+/// `[rows, cols]` arrays `dst` must have capacity for at least
+/// `(rows - 1) * dstRowStride + cols` `Float` elements.
 pub def (Scalar a) => npyCopy2dToF64Ptr(arr: NdArray a, dst: Ptr, dstRowStride: Int): Result Void NumErr = {
     if (immArrayLen(arr.shape) != 2) {
         Err(RankMismatch { expected: 2, actual: immArrayLen(arr.shape) })
@@ -759,8 +765,11 @@ pub def (Scalar a) => npyCopy2dToF64Ptr(arr: NdArray a, dst: Ptr, dstRowStride: 
 }
 
 /// Zero-boxing bulk copy of a 2D `NdArray a` (C-order or strided/Fortran-order) into
-/// row-major `Float32` (`f32`) memory at `dst` with row stride `dstRowStride` (in elements,
-/// `>= cols`).
+/// row-major `Float32` (`f32`) memory at `dst` with row stride `dstRowStride` (in `Float32`
+/// elements, `>= cols`). Uses `Scalar.scalarToFloat32` (direct single-rounding for `Int64`).
+/// Preconditions: `dst` must not overlap `arr`'s backing storage, and for non-empty
+/// `[rows, cols]` arrays `dst` must have capacity for at least
+/// `(rows - 1) * dstRowStride + cols` `Float32` elements.
 pub def (Scalar a) => npyCopy2dToF32Ptr(arr: NdArray a, dst: Ptr, dstRowStride: Int): Result Void NumErr = {
     if (immArrayLen(arr.shape) != 2) {
         Err(RankMismatch { expected: 2, actual: immArrayLen(arr.shape) })
@@ -783,7 +792,7 @@ pub def (Scalar a) => npyCopy2dToF32Ptr(arr: NdArray a, dst: Ptr, dstRowStride: 
                     while (@i < n) {
                         let k = @i;
                         let v: a = scalarReadLe(ps, (baseOff + k) * es);
-                        writeF32Le(dst, k * 4, floatToF32(scalarToFloat64(v)));
+                        writeF32Le(dst, k * 4, scalarToFloat32(v));
                         i <- k + 1
                     }
                 } else if (cs == 1) {
@@ -796,7 +805,7 @@ pub def (Scalar a) => npyCopy2dToF32Ptr(arr: NdArray a, dst: Ptr, dstRowStride: 
                         while (@c < cols) {
                             let cv = @c;
                             let v: a = scalarReadLe(ps, (srcRow + cv) * es);
-                            writeF32Le(dst, (dstRow + cv) * 4, floatToF32(scalarToFloat64(v)));
+                            writeF32Le(dst, (dstRow + cv) * 4, scalarToFloat32(v));
                             c <- cv + 1
                         };
                         r <- rv + 1
@@ -811,7 +820,7 @@ pub def (Scalar a) => npyCopy2dToF32Ptr(arr: NdArray a, dst: Ptr, dstRowStride: 
                         while (@c < cols) {
                             let cv = @c;
                             let v: a = scalarReadLe(ps, (srcRow + cv * cs) * es);
-                            writeF32Le(dst, (dstRow + cv) * 4, floatToF32(scalarToFloat64(v)));
+                            writeF32Le(dst, (dstRow + cv) * 4, scalarToFloat32(v));
                             c <- cv + 1
                         };
                         r <- rv + 1
@@ -824,7 +833,8 @@ pub def (Scalar a) => npyCopy2dToF32Ptr(arr: NdArray a, dst: Ptr, dstRowStride: 
 }
 
 /// Zero-boxing flat logical copy of any-rank `NdArray a` into contiguous `Float` (`f64`)
-/// memory at `dst` (validating `dstCapacity >= size(arr)`).
+/// memory at `dst` (validating `dstCapacity >= size(arr)` in `Float` elements).
+/// Precondition: `dst` must not overlap `arr`'s backing storage.
 pub def (Scalar a) => npyCopyToF64Ptr(arr: NdArray a, dst: Ptr, dstCapacity: Int): Result Void NumErr = {
     let n = arr.numel;
     if (dstCapacity < n) Err(CapacityOverflow("npyCopyToF64Ptr: destination capacity too small"))
@@ -856,7 +866,9 @@ pub def (Scalar a) => npyCopyToF64Ptr(arr: NdArray a, dst: Ptr, dstCapacity: Int
 }
 
 /// Zero-boxing flat logical copy of any-rank `NdArray a` into contiguous `Float32` (`f32`)
-/// memory at `dst` (validating `dstCapacity >= size(arr)`).
+/// memory at `dst` (validating `dstCapacity >= size(arr)` in `Float32` elements).
+/// Uses `Scalar.scalarToFloat32` (direct single-rounding for `Int64`).
+/// Precondition: `dst` must not overlap `arr`'s backing storage.
 pub def (Scalar a) => npyCopyToF32Ptr(arr: NdArray a, dst: Ptr, dstCapacity: Int): Result Void NumErr = {
     let n = arr.numel;
     if (dstCapacity < n) Err(CapacityOverflow("npyCopyToF32Ptr: destination capacity too small"))
@@ -870,7 +882,7 @@ pub def (Scalar a) => npyCopyToF32Ptr(arr: NdArray a, dst: Ptr, dstCapacity: Int
                 while (@i < n) {
                     let k = @i;
                     let v: a = scalarReadLe(ps, (baseOff + k) * es);
-                    writeF32Le(dst, k * 4, floatToF32(scalarToFloat64(v)));
+                    writeF32Le(dst, k * 4, scalarToFloat32(v));
                     i <- k + 1
                 }
             } else {
@@ -878,7 +890,7 @@ pub def (Scalar a) => npyCopyToF32Ptr(arr: NdArray a, dst: Ptr, dstCapacity: Int
                 while (@i < n) {
                     let k = @i;
                     let v: a = scalarReadLe(ps, logicalToElemOffset(arr, k) * es);
-                    writeF32Le(dst, k * 4, floatToF32(scalarToFloat64(v)));
+                    writeF32Le(dst, k * 4, scalarToFloat32(v));
                     i <- k + 1
                 }
             }
@@ -1578,8 +1590,10 @@ def withArchiveMember(
         }
     }
 
-/// Inspect the `.npy` header of a member in an open `NpzArchive` (O(1) lookup,
-/// zero compressed-stream copy, header-only inflate probe).
+/// Inspect the `.npy` header of a member in an open `NpzArchive` (O(1) directory lookup,
+/// zero compressed-stream copy). For Deflate members, probes an initial prefix of up to
+/// 256 bytes (extending only if the `.npy` header exceeds 256 bytes) without decompressing
+/// large payloads or verifying full-member CRC-32.
 pub def npzInspect(arc: NpzArchive, member: String): Result NpyHeader NumErr =
     withArchiveMember(arc, member, (e, dataPtr) ->
         if (e.method == 0) {
@@ -1596,8 +1610,10 @@ pub def npzInspect(arc: NpzArchive, member: String): Result NpyHeader NumErr =
     )
 
 /// Load a named member from an open `NpzArchive` into a statically-typed `NdArray a`.
-/// Uses O(1) directory lookup, zero compressed-stream copy, zero wasted zero-fill,
-/// and single-pass direct decompression straight into the returned `NdArray` buffer.
+/// Uses O(1) directory lookup, zero compressed-stream copy, and single-pass streaming
+/// Deflate (inflating an initial <= 256 B header prefix, copying any pre-read payload
+/// bytes, and inflating the remaining payload directly into the returned `NdArray` buffer;
+/// Stored members perform a single payload copy from the mmap).
 pub def (NpyCodec a) => npzLoad(arc: NpzArchive, member: String): Result (NdArray a) NumErr = {
     let z: a = scalarZero();
     let expectedDt = npyDType(z);
@@ -1646,8 +1662,10 @@ pub def (NpyCodec a) => npzLoad(arc: NpzArchive, member: String): Result (NdArra
 
 /// Load any supported numeric `.npz` member directly into a contiguous `NdArray Float` (`f64`)
 /// in a single pass (eliminating the `inspectNpz` + `loadNpz` double-pass pattern).
-/// For `<f8` C-order members, decompresses directly into the returned `NdArray` with zero copies;
-/// for `<f4` C-order members, uses SIMD `F32x4 -> F64x2` widening.
+/// For `<f8` C-order Deflate members, streams payload directly into the returned `NdArray`
+/// (aside from any <= 256 B header-probe spillover); cross-dtype or multi-dimensional
+/// Fortran Deflate members inflate into one temporary payload buffer before conversion
+/// (using SIMD `F32x4 -> F64x2` widening for `<f4` C-order).
 pub def npzLoadAsF64(arc: NpzArchive, member: String): Result (NdArray Float) NumErr =
     withArchiveMember(arc, member, (e, dataPtr) ->
         if (e.method == 0) {
@@ -1729,8 +1747,10 @@ pub def npzLoadAsF64(arc: NpzArchive, member: String): Result (NdArray Float) Nu
     )
 
 /// Load any supported numeric `.npz` member directly into a contiguous `NdArray Float32` (`f32`)
-/// in a single pass. For `<f4` C-order members, decompresses directly into the returned `NdArray`;
-/// for `<f8` C-order members, uses SIMD `F64x2 -> F32x4` narrowing.
+/// in a single pass. Uses direct single-rounding conversion for `<i8` (`intToF32`) and SIMD
+/// `F64x2 -> F32x4` narrowing for `<f8` C-order. For `<f4` C-order Deflate members, streams
+/// payload directly into the returned `NdArray` (aside from any <= 256 B header-probe spillover);
+/// cross-dtype or multi-dimensional Fortran Deflate members use one temporary payload buffer.
 pub def npzLoadAsF32(arc: NpzArchive, member: String): Result (NdArray Float32) NumErr =
     withArchiveMember(arc, member, (e, dataPtr) ->
         if (e.method == 0) {
@@ -1811,8 +1831,10 @@ pub def npzLoadAsF32(arc: NpzArchive, member: String): Result (NdArray Float32) 
 
 /// Single-pass read/inflate of an `.npz` member directly into caller-owned contiguous
 /// `Float` (`f64`) memory `dst` (`dstCapacity` in elements).
-/// For `<f8` C-order Deflate members, zlib inflates **straight into `dst`** with zero
-/// intermediate array allocation and zero payload `memcpy`. Returns the parsed `NpyHeader`.
+/// For `<f8` C-order Deflate members, streams the remaining payload after the <= 256 B
+/// header probe directly into `dst` without allocating an intermediate full-array buffer.
+/// Returns the parsed `NpyHeader`. On `Err` (including CRC-32 mismatch), contents of `dst`
+/// are unspecified; callers requiring rollback should load into a fresh `NdArray` instead.
 pub def npzReadToF64Ptr(arc: NpzArchive, member: String, dst: Ptr, dstCapacity: Int): Result NpyHeader NumErr =
     withArchiveMember(arc, member, (e, dataPtr) ->
         if (e.method == 0) {
@@ -1879,8 +1901,11 @@ pub def npzReadToF64Ptr(arc: NpzArchive, member: String, dst: Ptr, dstCapacity: 
 
 /// Single-pass read/inflate of an `.npz` member directly into caller-owned contiguous
 /// `Float32` (`f32`) memory `dst` (`dstCapacity` in elements).
-/// For `<f4` C-order Deflate members, zlib inflates **straight into `dst`** with zero
-/// intermediate array allocation and zero payload `memcpy`. Returns the parsed `NpyHeader`.
+/// Uses direct single-rounding conversion for `<i8` (`intToF32`). For `<f4` C-order Deflate
+/// members, streams the remaining payload after the <= 256 B header probe directly into `dst`
+/// without allocating an intermediate full-array buffer.
+/// Returns the parsed `NpyHeader`. On `Err` (including CRC-32 mismatch), contents of `dst`
+/// are unspecified; callers requiring rollback should load into a fresh `NdArray` instead.
 pub def npzReadToF32Ptr(arc: NpzArchive, member: String, dst: Ptr, dstCapacity: Int): Result NpyHeader NumErr =
     withArchiveMember(arc, member, (e, dataPtr) ->
         if (e.method == 0) {
@@ -1954,7 +1979,8 @@ pub def listNpz(path: String): Result (List String) NumErr =
     withNpz(path, (arc) -> npzNames(arc))
 
 /// Inspect the `.npy` header (dtype, shape, Fortran order) of a member inside a `.npz` archive
-/// without decompressing the full payload or copying the compressed stream.
+/// without copying the compressed stream or decompressing large payloads (probes an initial
+/// <= 256 B prefix for Deflate members; does not verify full-member CRC-32).
 pub def inspectNpz(path: String, member: String): Result NpyHeader NumErr =
     withNpz(path, (arc) -> npzInspect(arc, member))
 

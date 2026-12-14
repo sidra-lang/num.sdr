@@ -7,7 +7,11 @@
 //   sentinel replacement such as `-128 -> NaN/0.0`) and `Float32 -> Int8` quantization.
 // - `F32x4` / `F64x2` vectorized buffer primitives (`fill`, `scale`, `affine`, `axpy`,
 //   `dot`, `sum`, NaN-preserving `clamp`).
+// - Elementwise fused multiply-add kernels (`unpackI8*`, `affineF32Ptr`, `axpyF32Ptr`,
+//   `axpyF64Ptr`) use single-rounding IEEE-754 FMA (`simdFma` + `std.math.fma`/`fmaF32`)
+//   uniformly across both SIMD body and scalar tail so results are invariant to chunking.
 
+use std.math.{fma, fmaF32}
 use std.simd.{
     I8x16, I16x8, I32x4, I64x2, F32x4, F64x2, Mask, L4, L2, I32,
     splat, zero, widenLo, widenHi, narrow, narrowSat,
@@ -24,597 +28,665 @@ use num.dtype.{isNan32}
 
 /// Vectorized batch widening of `n` contiguous `Float32` values to `Float` (`f64`).
 /// `src` and `dst` must not overlap. No-op when `n <= 0`.
-pub def f32ToF64Ptr(src: Ptr, dst: Ptr, n: Int): Void = {
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        let v: F32x4 = simdLoadPtr(src, k * 4);
-        let lo: F64x2 = widenLo(v);
-        let hi: F64x2 = widenHi(v);
-        simdStorePtr(dst, k * 8, lo);
-        simdStorePtr(dst, (k + 2) * 8, hi);
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        writeF64Le(dst, k * 8, f32ToFloat(readF32Le(src, k * 4)));
-        i <- k + 1
+pub def f32ToF64Ptr(src: Ptr, dst: Ptr, n: Int): Void =
+    if (n <= 0) ()
+    else {
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            let v: F32x4 = simdLoadPtr(src, k * 4);
+            let lo: F64x2 = widenLo(v);
+            let hi: F64x2 = widenHi(v);
+            simdStorePtr(dst, k * 8, lo);
+            simdStorePtr(dst, (k + 2) * 8, hi);
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            writeF64Le(dst, k * 8, f32ToFloat(readF32Le(src, k * 4)));
+            i <- k + 1
+        }
     }
-}
 
 /// Vectorized batch widening of `n` contiguous `Float32` values to `Float` (`f64`)
 /// on `$Scoped` buffers (with byte offsets `srcByteOff`, `dstByteOff`).
-pub def f32ToF64Scoped(src: ScopedPtr, srcByteOff: Int, dst: ScopedPtr, dstByteOff: Int, n: Int): Void = {
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        let v: F32x4 = simdLoadScoped(src, srcByteOff + k * 4);
-        let lo: F64x2 = widenLo(v);
-        let hi: F64x2 = widenHi(v);
-        simdStoreScoped(dst, dstByteOff + k * 8, lo);
-        simdStoreScoped(dst, dstByteOff + (k + 2) * 8, hi);
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        writeF64Le(dst, dstByteOff + k * 8, f32ToFloat(readF32Le(src, srcByteOff + k * 4)));
-        i <- k + 1
+/// The byte ranges `[src + srcByteOff, +4*n)` and `[dst + dstByteOff, +8*n)` must not overlap.
+/// No-op when `n <= 0`.
+pub def f32ToF64Scoped(src: ScopedPtr, srcByteOff: Int, dst: ScopedPtr, dstByteOff: Int, n: Int): Void =
+    if (n <= 0) ()
+    else {
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            let v: F32x4 = simdLoadScoped(src, srcByteOff + k * 4);
+            let lo: F64x2 = widenLo(v);
+            let hi: F64x2 = widenHi(v);
+            simdStoreScoped(dst, dstByteOff + k * 8, lo);
+            simdStoreScoped(dst, dstByteOff + (k + 2) * 8, hi);
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            writeF64Le(dst, dstByteOff + k * 8, f32ToFloat(readF32Le(src, srcByteOff + k * 4)));
+            i <- k + 1
+        }
     }
-}
 
 /// Vectorized batch narrowing of `n` contiguous `Float` (`f64`) values to `Float32`.
 /// `src` and `dst` must not overlap. No-op when `n <= 0`.
-pub def f64ToF32Ptr(src: Ptr, dst: Ptr, n: Int): Void = {
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        let lo: F64x2 = simdLoadPtr(src, k * 8);
-        let hi: F64x2 = simdLoadPtr(src, (k + 2) * 8);
-        let out: F32x4 = narrow(lo, hi);
-        simdStorePtr(dst, k * 4, out);
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        writeF32Le(dst, k * 4, floatToF32(readF64Le(src, k * 8)));
-        i <- k + 1
+pub def f64ToF32Ptr(src: Ptr, dst: Ptr, n: Int): Void =
+    if (n <= 0) ()
+    else {
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            let lo: F64x2 = simdLoadPtr(src, k * 8);
+            let hi: F64x2 = simdLoadPtr(src, (k + 2) * 8);
+            let out: F32x4 = narrow(lo, hi);
+            simdStorePtr(dst, k * 4, out);
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            writeF32Le(dst, k * 4, floatToF32(readF64Le(src, k * 8)));
+            i <- k + 1
+        }
     }
-}
 
 /// Vectorized batch narrowing of `n` contiguous `Float` (`f64`) values to `Float32`
 /// on `$Scoped` buffers (with byte offsets `srcByteOff`, `dstByteOff`).
-pub def f64ToF32Scoped(src: ScopedPtr, srcByteOff: Int, dst: ScopedPtr, dstByteOff: Int, n: Int): Void = {
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        let lo: F64x2 = simdLoadScoped(src, srcByteOff + k * 8);
-        let hi: F64x2 = simdLoadScoped(src, srcByteOff + (k + 2) * 8);
-        let out: F32x4 = narrow(lo, hi);
-        simdStoreScoped(dst, dstByteOff + k * 4, out);
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        writeF32Le(dst, dstByteOff + k * 4, floatToF32(readF64Le(src, srcByteOff + k * 8)));
-        i <- k + 1
+/// The byte ranges `[src + srcByteOff, +8*n)` and `[dst + dstByteOff, +4*n)` must not overlap.
+/// No-op when `n <= 0`.
+pub def f64ToF32Scoped(src: ScopedPtr, srcByteOff: Int, dst: ScopedPtr, dstByteOff: Int, n: Int): Void =
+    if (n <= 0) ()
+    else {
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            let lo: F64x2 = simdLoadScoped(src, srcByteOff + k * 8);
+            let hi: F64x2 = simdLoadScoped(src, srcByteOff + (k + 2) * 8);
+            let out: F32x4 = narrow(lo, hi);
+            simdStoreScoped(dst, dstByteOff + k * 4, out);
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            writeF32Le(dst, dstByteOff + k * 4, floatToF32(readF64Le(src, srcByteOff + k * 8)));
+            i <- k + 1
+        }
     }
-}
 
 // ============================================================================
 // Quantized Signed Int8 -> Float32 / Float64 Bulk Unpacking (16-lane SIMD)
 // ============================================================================
 
 /// Vectorized linear dequantization of `n` signed `Int8` bytes to `Float32`:
-/// `dst[i] = float32(src[i]) * scale + bias`.
+/// `dst[i] = fmaF32(float32(src[i]), scale, bias)` (single rounding in both SIMD body and tail).
 /// Processes 16 elements per iteration via `I8x16 -> I16x8 -> I32x4 -> F32x4` + FMA.
-/// `src` and `dst` must not overlap.
-pub def unpackI8ToF32Ptr(src: Ptr, dst: Ptr, n: Int, scale: Float32, bias: Float32): Void = {
-    let vScale: F32x4 = splat(scale);
-    let vBias: F32x4 = splat(bias);
-    let i = cell 0;
-    let lim = n - 15;
-    while (@i < lim) {
-        let k = @i;
-        let v8: I8x16 = simdLoadPtr(src, k);
-        let v16Lo: I16x8 = widenLo(v8);
-        let v16Hi: I16x8 = widenHi(v8);
-        let v32_0: I32x4 = widenLo(v16Lo);
-        let v32_1: I32x4 = widenHi(v16Lo);
-        let v32_2: I32x4 = widenLo(v16Hi);
-        let v32_3: I32x4 = widenHi(v16Hi);
-        let f0: F32x4 = castSimd(v32_0);
-        let f1: F32x4 = castSimd(v32_1);
-        let f2: F32x4 = castSimd(v32_2);
-        let f3: F32x4 = castSimd(v32_3);
-        simdStorePtr(dst, k * 4, simdFma(f0, vScale, vBias));
-        simdStorePtr(dst, (k + 4) * 4, simdFma(f1, vScale, vBias));
-        simdStorePtr(dst, (k + 8) * 4, simdFma(f2, vScale, vBias));
-        simdStorePtr(dst, (k + 12) * 4, simdFma(f3, vScale, vBias));
-        i <- k + 16
-    };
-    while (@i < n) {
-        let k = @i;
-        let q = readI8(src, k);
-        writeF32Le(dst, k * 4, floatToF32(intToFloat(q)) * scale + bias);
-        i <- k + 1
+/// `src` and `dst` must not overlap. No-op when `n <= 0`.
+pub def unpackI8ToF32Ptr(src: Ptr, dst: Ptr, n: Int, scale: Float32, bias: Float32): Void =
+    if (n <= 0) ()
+    else {
+        let vScale: F32x4 = splat(scale);
+        let vBias: F32x4 = splat(bias);
+        let i = cell 0;
+        let lim = n - 15;
+        while (@i < lim) {
+            let k = @i;
+            let v8: I8x16 = simdLoadPtr(src, k);
+            let v16Lo: I16x8 = widenLo(v8);
+            let v16Hi: I16x8 = widenHi(v8);
+            let v32_0: I32x4 = widenLo(v16Lo);
+            let v32_1: I32x4 = widenHi(v16Lo);
+            let v32_2: I32x4 = widenLo(v16Hi);
+            let v32_3: I32x4 = widenHi(v16Hi);
+            let f0: F32x4 = castSimd(v32_0);
+            let f1: F32x4 = castSimd(v32_1);
+            let f2: F32x4 = castSimd(v32_2);
+            let f3: F32x4 = castSimd(v32_3);
+            simdStorePtr(dst, k * 4, simdFma(f0, vScale, vBias));
+            simdStorePtr(dst, (k + 4) * 4, simdFma(f1, vScale, vBias));
+            simdStorePtr(dst, (k + 8) * 4, simdFma(f2, vScale, vBias));
+            simdStorePtr(dst, (k + 12) * 4, simdFma(f3, vScale, vBias));
+            i <- k + 16
+        };
+        while (@i < n) {
+            let k = @i;
+            let q = readI8(src, k);
+            writeF32Le(dst, k * 4, fmaF32(intToF32(q), scale, bias));
+            i <- k + 1
+        }
     }
-}
 
 /// Branchless vectorized dequantization of `n` signed `Int8` bytes to `Float32`
 /// with sentinel substitution:
-/// `dst[i] = if (src[i] == sentinel) sentinelVal else float32(src[i]) * scale + bias`.
-/// Ideal for quantized tables using `-128` as a missing-value sentinel (`NaN` or `0.0f32`).
-/// `src` and `dst` must not overlap.
+/// `dst[i] = if (src[i] == sentinel) sentinelVal else fmaF32(float32(src[i]), scale, bias)`
+/// (single rounding in both SIMD body and tail).
+/// If `sentinel` is outside the signed byte domain `[-128, 127]`, no byte can match
+/// and this delegates directly to `unpackI8ToF32Ptr`.
+/// `src` and `dst` must not overlap. No-op when `n <= 0`.
 pub def unpackI8ToF32SentinelPtr(
     src: Ptr, dst: Ptr, n: Int,
     scale: Float32, bias: Float32,
     sentinel: Int, sentinelVal: Float32
-): Void = {
-    let vScale: F32x4 = splat(scale);
-    let vBias: F32x4 = splat(bias);
-    let vSent: I32x4 = splat(sentinel);
-    let vSentVal: F32x4 = splat(sentinelVal);
-    let i = cell 0;
-    let lim = n - 15;
-    while (@i < lim) {
-        let k = @i;
-        let v8: I8x16 = simdLoadPtr(src, k);
-        let v16Lo: I16x8 = widenLo(v8);
-        let v16Hi: I16x8 = widenHi(v8);
-        let v32_0: I32x4 = widenLo(v16Lo);
-        let v32_1: I32x4 = widenHi(v16Lo);
-        let v32_2: I32x4 = widenLo(v16Hi);
-        let v32_3: I32x4 = widenHi(v16Hi);
+): Void =
+    if (n <= 0) ()
+    else if (sentinel < -128 || sentinel > 127) {
+        unpackI8ToF32Ptr(src, dst, n, scale, bias)
+    } else {
+        let vScale: F32x4 = splat(scale);
+        let vBias: F32x4 = splat(bias);
+        let vSent: I32x4 = splat(sentinel);
+        let vSentVal: F32x4 = splat(sentinelVal);
+        let i = cell 0;
+        let lim = n - 15;
+        while (@i < lim) {
+            let k = @i;
+            let v8: I8x16 = simdLoadPtr(src, k);
+            let v16Lo: I16x8 = widenLo(v8);
+            let v16Hi: I16x8 = widenHi(v8);
+            let v32_0: I32x4 = widenLo(v16Lo);
+            let v32_1: I32x4 = widenHi(v16Lo);
+            let v32_2: I32x4 = widenLo(v16Hi);
+            let v32_3: I32x4 = widenHi(v16Hi);
 
-        let f0: F32x4 = castSimd(v32_0);
-        let f1: F32x4 = castSimd(v32_1);
-        let f2: F32x4 = castSimd(v32_2);
-        let f3: F32x4 = castSimd(v32_3);
+            let f0: F32x4 = castSimd(v32_0);
+            let f1: F32x4 = castSimd(v32_1);
+            let f2: F32x4 = castSimd(v32_2);
+            let f3: F32x4 = castSimd(v32_3);
 
-        let m0: Mask L4 Float32 = maskCast(v32_0 ==~ vSent);
-        let m1: Mask L4 Float32 = maskCast(v32_1 ==~ vSent);
-        let m2: Mask L4 Float32 = maskCast(v32_2 ==~ vSent);
-        let m3: Mask L4 Float32 = maskCast(v32_3 ==~ vSent);
+            let m0: Mask L4 Float32 = maskCast(v32_0 ==~ vSent);
+            let m1: Mask L4 Float32 = maskCast(v32_1 ==~ vSent);
+            let m2: Mask L4 Float32 = maskCast(v32_2 ==~ vSent);
+            let m3: Mask L4 Float32 = maskCast(v32_3 ==~ vSent);
 
-        simdStorePtr(dst, k * 4, select(m0, vSentVal, simdFma(f0, vScale, vBias)));
-        simdStorePtr(dst, (k + 4) * 4, select(m1, vSentVal, simdFma(f1, vScale, vBias)));
-        simdStorePtr(dst, (k + 8) * 4, select(m2, vSentVal, simdFma(f2, vScale, vBias)));
-        simdStorePtr(dst, (k + 12) * 4, select(m3, vSentVal, simdFma(f3, vScale, vBias)));
-        i <- k + 16
-    };
-    while (@i < n) {
-        let k = @i;
-        let q = readI8(src, k);
-        let v = if (q == sentinel) sentinelVal else floatToF32(intToFloat(q)) * scale + bias;
-        writeF32Le(dst, k * 4, v);
-        i <- k + 1
+            simdStorePtr(dst, k * 4, select(m0, vSentVal, simdFma(f0, vScale, vBias)));
+            simdStorePtr(dst, (k + 4) * 4, select(m1, vSentVal, simdFma(f1, vScale, vBias)));
+            simdStorePtr(dst, (k + 8) * 4, select(m2, vSentVal, simdFma(f2, vScale, vBias)));
+            simdStorePtr(dst, (k + 12) * 4, select(m3, vSentVal, simdFma(f3, vScale, vBias)));
+            i <- k + 16
+        };
+        while (@i < n) {
+            let k = @i;
+            let q = readI8(src, k);
+            let v = if (q == sentinel) sentinelVal else fmaF32(intToF32(q), scale, bias);
+            writeF32Le(dst, k * 4, v);
+            i <- k + 1
+        }
     }
-}
 
 /// Vectorized linear dequantization of `n` signed `Int8` bytes to `Float` (`f64`):
-/// `dst[i] = float64(src[i]) * scale + bias`.
-/// Exact in IEEE-754 `f64` (every signed `i8` value `-128..127` is exact in `f32`/`f64`).
-/// `src` and `dst` must not overlap.
-pub def unpackI8ToF64Ptr(src: Ptr, dst: Ptr, n: Int, scale: Float, bias: Float): Void = {
-    let vScale: F64x2 = splat(scale);
-    let vBias: F64x2 = splat(bias);
-    let i = cell 0;
-    let lim = n - 15;
-    while (@i < lim) {
-        let k = @i;
-        let v8: I8x16 = simdLoadPtr(src, k);
-        let v16Lo: I16x8 = widenLo(v8);
-        let v16Hi: I16x8 = widenHi(v8);
-        let v32_0: I32x4 = widenLo(v16Lo);
-        let v32_1: I32x4 = widenHi(v16Lo);
-        let v32_2: I32x4 = widenLo(v16Hi);
-        let v32_3: I32x4 = widenHi(v16Hi);
-        let f0: F32x4 = castSimd(v32_0);
-        let f1: F32x4 = castSimd(v32_1);
-        let f2: F32x4 = castSimd(v32_2);
-        let f3: F32x4 = castSimd(v32_3);
+/// `dst[i] = fma(float64(src[i]), scale, bias)` (single rounding in both SIMD body and tail).
+/// Every signed `i8` value (`-128..127`) is exact in `f32`/`f64`.
+/// `src` and `dst` must not overlap. No-op when `n <= 0`.
+pub def unpackI8ToF64Ptr(src: Ptr, dst: Ptr, n: Int, scale: Float, bias: Float): Void =
+    if (n <= 0) ()
+    else {
+        let vScale: F64x2 = splat(scale);
+        let vBias: F64x2 = splat(bias);
+        let i = cell 0;
+        let lim = n - 15;
+        while (@i < lim) {
+            let k = @i;
+            let v8: I8x16 = simdLoadPtr(src, k);
+            let v16Lo: I16x8 = widenLo(v8);
+            let v16Hi: I16x8 = widenHi(v8);
+            let v32_0: I32x4 = widenLo(v16Lo);
+            let v32_1: I32x4 = widenHi(v16Lo);
+            let v32_2: I32x4 = widenLo(v16Hi);
+            let v32_3: I32x4 = widenHi(v16Hi);
+            let f0: F32x4 = castSimd(v32_0);
+            let f1: F32x4 = castSimd(v32_1);
+            let f2: F32x4 = castSimd(v32_2);
+            let f3: F32x4 = castSimd(v32_3);
 
-        simdStorePtr(dst, k * 8, simdFma(widenLo(f0), vScale, vBias));
-        simdStorePtr(dst, (k + 2) * 8, simdFma(widenHi(f0), vScale, vBias));
-        simdStorePtr(dst, (k + 4) * 8, simdFma(widenLo(f1), vScale, vBias));
-        simdStorePtr(dst, (k + 6) * 8, simdFma(widenHi(f1), vScale, vBias));
-        simdStorePtr(dst, (k + 8) * 8, simdFma(widenLo(f2), vScale, vBias));
-        simdStorePtr(dst, (k + 10) * 8, simdFma(widenHi(f2), vScale, vBias));
-        simdStorePtr(dst, (k + 12) * 8, simdFma(widenLo(f3), vScale, vBias));
-        simdStorePtr(dst, (k + 14) * 8, simdFma(widenHi(f3), vScale, vBias));
-        i <- k + 16
-    };
-    while (@i < n) {
-        let k = @i;
-        let q = readI8(src, k);
-        writeF64Le(dst, k * 8, intToFloat(q) * scale + bias);
-        i <- k + 1
+            simdStorePtr(dst, k * 8, simdFma(widenLo(f0), vScale, vBias));
+            simdStorePtr(dst, (k + 2) * 8, simdFma(widenHi(f0), vScale, vBias));
+            simdStorePtr(dst, (k + 4) * 8, simdFma(widenLo(f1), vScale, vBias));
+            simdStorePtr(dst, (k + 6) * 8, simdFma(widenHi(f1), vScale, vBias));
+            simdStorePtr(dst, (k + 8) * 8, simdFma(widenLo(f2), vScale, vBias));
+            simdStorePtr(dst, (k + 10) * 8, simdFma(widenHi(f2), vScale, vBias));
+            simdStorePtr(dst, (k + 12) * 8, simdFma(widenLo(f3), vScale, vBias));
+            simdStorePtr(dst, (k + 14) * 8, simdFma(widenHi(f3), vScale, vBias));
+            i <- k + 16
+        };
+        while (@i < n) {
+            let k = @i;
+            let q = readI8(src, k);
+            writeF64Le(dst, k * 8, fma(intToFloat(q), scale, bias));
+            i <- k + 1
+        }
     }
-}
 
 /// Branchless vectorized dequantization of `n` signed `Int8` bytes to `Float` (`f64`)
 /// with sentinel substitution:
-/// `dst[i] = if (src[i] == sentinel) sentinelVal else float64(src[i]) * scale + bias`.
-/// `src` and `dst` must not overlap.
+/// `dst[i] = if (src[i] == sentinel) sentinelVal else fma(float64(src[i]), scale, bias)`
+/// (single rounding in both SIMD body and tail).
+/// If `sentinel` is outside the signed byte domain `[-128, 127]`, no byte can match
+/// and this delegates directly to `unpackI8ToF64Ptr`.
+/// `src` and `dst` must not overlap. No-op when `n <= 0`.
 pub def unpackI8ToF64SentinelPtr(
     src: Ptr, dst: Ptr, n: Int,
     scale: Float, bias: Float,
     sentinel: Int, sentinelVal: Float
-): Void = {
-    let vScale: F64x2 = splat(scale);
-    let vBias: F64x2 = splat(bias);
-    let vSent: I64x2 = splat(sentinel);
-    let vSentVal: F64x2 = splat(sentinelVal);
-    let i = cell 0;
-    let lim = n - 15;
-    while (@i < lim) {
-        let k = @i;
-        let v8: I8x16 = simdLoadPtr(src, k);
-        let v16Lo: I16x8 = widenLo(v8);
-        let v16Hi: I16x8 = widenHi(v8);
-        let v32_0: I32x4 = widenLo(v16Lo);
-        let v32_1: I32x4 = widenHi(v16Lo);
-        let v32_2: I32x4 = widenLo(v16Hi);
-        let v32_3: I32x4 = widenHi(v16Hi);
+): Void =
+    if (n <= 0) ()
+    else if (sentinel < -128 || sentinel > 127) {
+        unpackI8ToF64Ptr(src, dst, n, scale, bias)
+    } else {
+        let vScale: F64x2 = splat(scale);
+        let vBias: F64x2 = splat(bias);
+        let vSent: I64x2 = splat(sentinel);
+        let vSentVal: F64x2 = splat(sentinelVal);
+        let i = cell 0;
+        let lim = n - 15;
+        while (@i < lim) {
+            let k = @i;
+            let v8: I8x16 = simdLoadPtr(src, k);
+            let v16Lo: I16x8 = widenLo(v8);
+            let v16Hi: I16x8 = widenHi(v8);
+            let v32_0: I32x4 = widenLo(v16Lo);
+            let v32_1: I32x4 = widenHi(v16Lo);
+            let v32_2: I32x4 = widenLo(v16Hi);
+            let v32_3: I32x4 = widenHi(v16Hi);
 
-        let f0: F32x4 = castSimd(v32_0);
-        let f1: F32x4 = castSimd(v32_1);
-        let f2: F32x4 = castSimd(v32_2);
-        let f3: F32x4 = castSimd(v32_3);
+            let f0: F32x4 = castSimd(v32_0);
+            let f1: F32x4 = castSimd(v32_1);
+            let f2: F32x4 = castSimd(v32_2);
+            let f3: F32x4 = castSimd(v32_3);
 
-        let w0Lo: I64x2 = widenLo(v32_0);
-        let w0Hi: I64x2 = widenHi(v32_0);
-        let w1Lo: I64x2 = widenLo(v32_1);
-        let w1Hi: I64x2 = widenHi(v32_1);
-        let w2Lo: I64x2 = widenLo(v32_2);
-        let w2Hi: I64x2 = widenHi(v32_2);
-        let w3Lo: I64x2 = widenLo(v32_3);
-        let w3Hi: I64x2 = widenHi(v32_3);
+            let w0Lo: I64x2 = widenLo(v32_0);
+            let w0Hi: I64x2 = widenHi(v32_0);
+            let w1Lo: I64x2 = widenLo(v32_1);
+            let w1Hi: I64x2 = widenHi(v32_1);
+            let w2Lo: I64x2 = widenLo(v32_2);
+            let w2Hi: I64x2 = widenHi(v32_2);
+            let w3Lo: I64x2 = widenLo(v32_3);
+            let w3Hi: I64x2 = widenHi(v32_3);
 
-        let m0Lo: Mask L2 Float = maskCast(w0Lo ==~ vSent);
-        let m0Hi: Mask L2 Float = maskCast(w0Hi ==~ vSent);
-        let m1Lo: Mask L2 Float = maskCast(w1Lo ==~ vSent);
-        let m1Hi: Mask L2 Float = maskCast(w1Hi ==~ vSent);
-        let m2Lo: Mask L2 Float = maskCast(w2Lo ==~ vSent);
-        let m2Hi: Mask L2 Float = maskCast(w2Hi ==~ vSent);
-        let m3Lo: Mask L2 Float = maskCast(w3Lo ==~ vSent);
-        let m3Hi: Mask L2 Float = maskCast(w3Hi ==~ vSent);
+            let m0Lo: Mask L2 Float = maskCast(w0Lo ==~ vSent);
+            let m0Hi: Mask L2 Float = maskCast(w0Hi ==~ vSent);
+            let m1Lo: Mask L2 Float = maskCast(w1Lo ==~ vSent);
+            let m1Hi: Mask L2 Float = maskCast(w1Hi ==~ vSent);
+            let m2Lo: Mask L2 Float = maskCast(w2Lo ==~ vSent);
+            let m2Hi: Mask L2 Float = maskCast(w2Hi ==~ vSent);
+            let m3Lo: Mask L2 Float = maskCast(w3Lo ==~ vSent);
+            let m3Hi: Mask L2 Float = maskCast(w3Hi ==~ vSent);
 
-        simdStorePtr(dst, k * 8, select(m0Lo, vSentVal, simdFma(widenLo(f0), vScale, vBias)));
-        simdStorePtr(dst, (k + 2) * 8, select(m0Hi, vSentVal, simdFma(widenHi(f0), vScale, vBias)));
-        simdStorePtr(dst, (k + 4) * 8, select(m1Lo, vSentVal, simdFma(widenLo(f1), vScale, vBias)));
-        simdStorePtr(dst, (k + 6) * 8, select(m1Hi, vSentVal, simdFma(widenHi(f1), vScale, vBias)));
-        simdStorePtr(dst, (k + 8) * 8, select(m2Lo, vSentVal, simdFma(widenLo(f2), vScale, vBias)));
-        simdStorePtr(dst, (k + 10) * 8, select(m2Hi, vSentVal, simdFma(widenHi(f2), vScale, vBias)));
-        simdStorePtr(dst, (k + 12) * 8, select(m3Lo, vSentVal, simdFma(widenLo(f3), vScale, vBias)));
-        simdStorePtr(dst, (k + 14) * 8, select(m3Hi, vSentVal, simdFma(widenHi(f3), vScale, vBias)));
-        i <- k + 16
-    };
-    while (@i < n) {
-        let k = @i;
-        let q = readI8(src, k);
-        let v = if (q == sentinel) sentinelVal else intToFloat(q) * scale + bias;
-        writeF64Le(dst, k * 8, v);
-        i <- k + 1
+            simdStorePtr(dst, k * 8, select(m0Lo, vSentVal, simdFma(widenLo(f0), vScale, vBias)));
+            simdStorePtr(dst, (k + 2) * 8, select(m0Hi, vSentVal, simdFma(widenHi(f0), vScale, vBias)));
+            simdStorePtr(dst, (k + 4) * 8, select(m1Lo, vSentVal, simdFma(widenLo(f1), vScale, vBias)));
+            simdStorePtr(dst, (k + 6) * 8, select(m1Hi, vSentVal, simdFma(widenHi(f1), vScale, vBias)));
+            simdStorePtr(dst, (k + 8) * 8, select(m2Lo, vSentVal, simdFma(widenLo(f2), vScale, vBias)));
+            simdStorePtr(dst, (k + 10) * 8, select(m2Hi, vSentVal, simdFma(widenHi(f2), vScale, vBias)));
+            simdStorePtr(dst, (k + 12) * 8, select(m3Lo, vSentVal, simdFma(widenLo(f3), vScale, vBias)));
+            simdStorePtr(dst, (k + 14) * 8, select(m3Hi, vSentVal, simdFma(widenHi(f3), vScale, vBias)));
+            i <- k + 16
+        };
+        while (@i < n) {
+            let k = @i;
+            let q = readI8(src, k);
+            let v = if (q == sentinel) sentinelVal else fma(intToFloat(q), scale, bias);
+            writeF64Le(dst, k * 8, v);
+            i <- k + 1
+        }
     }
-}
 
 /// Branchless vectorized quantization of `n` `Float32` values into signed `Int8`:
 /// `NaN` maps to `nanSentinel`; non-NaN values are scaled by `invScale`, clamped into
 /// `[clampMin, clampMax]` (clamped to `[-128, 127]`), and rounded to nearest integer (`simdRound`).
-/// `src` and `dst` must not overlap.
+/// `src` and `dst` must not overlap. No-op when `n <= 0`.
 pub def packF32ToI8Ptr(
     src: Ptr, dst: Ptr, n: Int,
     invScale: Float32, clampMin: Int, clampMax: Int, nanSentinel: Int
-): Void = {
-    let loI = if (clampMin < -128) -128 else if (clampMin > 127) 127 else clampMin;
-    let hiI = if (clampMax < loI) loI else if (clampMax > 127) 127 else clampMax;
-    let sentI = if (nanSentinel < -128) -128 else if (nanSentinel > 127) 127 else nanSentinel;
-    let loF = floatToF32(intToFloat(loI));
-    let hiF = floatToF32(intToFloat(hiI));
-    let vInv: F32x4 = splat(invScale);
-    let vLo: F32x4 = splat(loF);
-    let vHi: F32x4 = splat(hiF);
-    let vZero: F32x4 = zero();
-    let vSent: I32x4 = splat(sentI);
-    let i = cell 0;
-    let lim = n - 15;
-    while (@i < lim) {
-        let k = @i;
-        let a0: F32x4 = simdLoadPtr(src, k * 4);
-        let a1: F32x4 = simdLoadPtr(src, (k + 4) * 4);
-        let a2: F32x4 = simdLoadPtr(src, (k + 8) * 4);
-        let a3: F32x4 = simdLoadPtr(src, (k + 12) * 4);
+): Void =
+    if (n <= 0) ()
+    else {
+        let loI = if (clampMin < -128) -128 else if (clampMin > 127) 127 else clampMin;
+        let hiI = if (clampMax < loI) loI else if (clampMax > 127) 127 else clampMax;
+        let sentI = if (nanSentinel < -128) -128 else if (nanSentinel > 127) 127 else nanSentinel;
+        let loF = intToF32(loI);
+        let hiF = intToF32(hiI);
+        let vInv: F32x4 = splat(invScale);
+        let vLo: F32x4 = splat(loF);
+        let vHi: F32x4 = splat(hiF);
+        let vZero: F32x4 = zero();
+        let vSent: I32x4 = splat(sentI);
+        let i = cell 0;
+        let lim = n - 15;
+        while (@i < lim) {
+            let k = @i;
+            let a0: F32x4 = simdLoadPtr(src, k * 4);
+            let a1: F32x4 = simdLoadPtr(src, (k + 4) * 4);
+            let a2: F32x4 = simdLoadPtr(src, (k + 8) * 4);
+            let a3: F32x4 = simdLoadPtr(src, (k + 12) * 4);
 
-        let s0 = a0 * vInv;
-        let s1 = a1 * vInv;
-        let s2 = a2 * vInv;
-        let s3 = a3 * vInv;
+            let s0 = a0 * vInv;
+            let s1 = a1 * vInv;
+            let s2 = a2 * vInv;
+            let s3 = a3 * vInv;
 
-        let ok0 = s0 ==~ s0;
-        let ok1 = s1 ==~ s1;
-        let ok2 = s2 ==~ s2;
-        let ok3 = s3 ==~ s3;
+            let ok0 = s0 ==~ s0;
+            let ok1 = s1 ==~ s1;
+            let ok2 = s2 ==~ s2;
+            let ok3 = s3 ==~ s3;
 
-        let c0: I32x4 = castSimd(simdRound(simdClamp(select(ok0, s0, vZero), vLo, vHi)));
-        let c1: I32x4 = castSimd(simdRound(simdClamp(select(ok1, s1, vZero), vLo, vHi)));
-        let c2: I32x4 = castSimd(simdRound(simdClamp(select(ok2, s2, vZero), vLo, vHi)));
-        let c3: I32x4 = castSimd(simdRound(simdClamp(select(ok3, s3, vZero), vLo, vHi)));
+            let c0: I32x4 = castSimd(simdRound(simdClamp(select(ok0, s0, vZero), vLo, vHi)));
+            let c1: I32x4 = castSimd(simdRound(simdClamp(select(ok1, s1, vZero), vLo, vHi)));
+            let c2: I32x4 = castSimd(simdRound(simdClamp(select(ok2, s2, vZero), vLo, vHi)));
+            let c3: I32x4 = castSimd(simdRound(simdClamp(select(ok3, s3, vZero), vLo, vHi)));
 
-        let mk0: Mask L4 I32 = maskCast(ok0);
-        let mk1: Mask L4 I32 = maskCast(ok1);
-        let mk2: Mask L4 I32 = maskCast(ok2);
-        let mk3: Mask L4 I32 = maskCast(ok3);
-        let r0 = select(mk0, c0, vSent);
-        let r1 = select(mk1, c1, vSent);
-        let r2 = select(mk2, c2, vSent);
-        let r3 = select(mk3, c3, vSent);
+            let mk0: Mask L4 I32 = maskCast(ok0);
+            let mk1: Mask L4 I32 = maskCast(ok1);
+            let mk2: Mask L4 I32 = maskCast(ok2);
+            let mk3: Mask L4 I32 = maskCast(ok3);
+            let r0 = select(mk0, c0, vSent);
+            let r1 = select(mk1, c1, vSent);
+            let r2 = select(mk2, c2, vSent);
+            let r3 = select(mk3, c3, vSent);
 
-        let pLo: I16x8 = narrowSat(r0, r1);
-        let pHi: I16x8 = narrowSat(r2, r3);
-        let packed: I8x16 = narrowSat(pLo, pHi);
-        simdStorePtr(dst, k, packed);
-        i <- k + 16
-    };
-    while (@i < n) {
-        let k = @i;
-        let v = readF32Le(src, k * 4);
-        let sv = v * invScale;
-        if (isNan32(sv)) {
-            setByte(dst, k, sentI)
-        } else {
-            let cl = if (sv < loF) loF else if (sv > hiF) hiF else sv;
-            let vr: F32x4 = simdRound(splat(cl));
-            let vi: I32x4 = castSimd(vr);
-            let q = extract(vi, 0);
-            setByte(dst, k, q)
+            let pLo: I16x8 = narrowSat(r0, r1);
+            let pHi: I16x8 = narrowSat(r2, r3);
+            let packed: I8x16 = narrowSat(pLo, pHi);
+            simdStorePtr(dst, k, packed);
+            i <- k + 16
         };
-        i <- k + 1
+        while (@i < n) {
+            let k = @i;
+            let v = readF32Le(src, k * 4);
+            let sv = v * invScale;
+            if (isNan32(sv)) {
+                setByte(dst, k, sentI)
+            } else {
+                let cl = if (sv < loF) loF else if (sv > hiF) hiF else sv;
+                let vr: F32x4 = simdRound(splat(cl));
+                let vi: I32x4 = castSimd(vr);
+                let q = extract(vi, 0);
+                setByte(dst, k, q)
+            };
+            i <- k + 1
+        }
     }
-}
 
 // ============================================================================
 // F32x4 & F64x2 Vectorized Buffer Helpers (In-Place Safe Where Noted)
 // ============================================================================
 
 /// Fill `n` `Float32` elements at `dst` with `val` using `F32x4` stores.
-pub def fillF32Ptr(dst: Ptr, n: Int, val: Float32): Void = {
-    let v: F32x4 = splat(val);
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        simdStorePtr(dst, k * 4, v);
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        writeF32Le(dst, k * 4, val);
-        i <- k + 1
+/// No-op when `n <= 0`.
+pub def fillF32Ptr(dst: Ptr, n: Int, val: Float32): Void =
+    if (n <= 0) ()
+    else {
+        let v: F32x4 = splat(val);
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            simdStorePtr(dst, k * 4, v);
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            writeF32Le(dst, k * 4, val);
+            i <- k + 1
+        }
     }
-}
 
 /// Fill `n` `Float` (`f64`) elements at `dst` with `val` using `F64x2` stores.
-pub def fillF64Ptr(dst: Ptr, n: Int, val: Float): Void = {
-    let v: F64x2 = splat(val);
-    let i = cell 0;
-    let lim = n - 1;
-    while (@i < lim) {
-        let k = @i;
-        simdStorePtr(dst, k * 8, v);
-        i <- k + 2
-    };
-    while (@i < n) {
-        let k = @i;
-        writeF64Le(dst, k * 8, val);
-        i <- k + 1
+/// No-op when `n <= 0`.
+pub def fillF64Ptr(dst: Ptr, n: Int, val: Float): Void =
+    if (n <= 0) ()
+    else {
+        let v: F64x2 = splat(val);
+        let i = cell 0;
+        let lim = n - 1;
+        while (@i < lim) {
+            let k = @i;
+            simdStorePtr(dst, k * 8, v);
+            i <- k + 2
+        };
+        while (@i < n) {
+            let k = @i;
+            writeF64Le(dst, k * 8, val);
+            i <- k + 1
+        }
     }
-}
 
 /// Vectorized `dst[i] = alpha * src[i]` on `n` `Float32` elements (`F32x4`).
-/// Safe for in-place execution (`src == dst`).
-pub def scaleF32Ptr(src: Ptr, dst: Ptr, n: Int, alpha: Float32): Void = {
-    let va: F32x4 = splat(alpha);
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        let x: F32x4 = simdLoadPtr(src, k * 4);
-        simdStorePtr(dst, k * 4, x * va);
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        writeF32Le(dst, k * 4, readF32Le(src, k * 4) * alpha);
-        i <- k + 1
+/// `src` and `dst` may be disjoint or identical (`src == dst`); partial overlap is undefined.
+/// No-op when `n <= 0`.
+pub def scaleF32Ptr(src: Ptr, dst: Ptr, n: Int, alpha: Float32): Void =
+    if (n <= 0) ()
+    else {
+        let va: F32x4 = splat(alpha);
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            let x: F32x4 = simdLoadPtr(src, k * 4);
+            simdStorePtr(dst, k * 4, x * va);
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            writeF32Le(dst, k * 4, readF32Le(src, k * 4) * alpha);
+            i <- k + 1
+        }
     }
-}
 
-/// Vectorized `dst[i] = src[i] * scale + bias` on `n` `Float32` elements (`F32x4` FMA).
-/// Safe for in-place execution (`src == dst`).
-pub def affineF32Ptr(src: Ptr, dst: Ptr, n: Int, scale: Float32, bias: Float32): Void = {
-    let vs: F32x4 = splat(scale);
-    let vb: F32x4 = splat(bias);
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        let x: F32x4 = simdLoadPtr(src, k * 4);
-        simdStorePtr(dst, k * 4, simdFma(x, vs, vb));
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        writeF32Le(dst, k * 4, readF32Le(src, k * 4) * scale + bias);
-        i <- k + 1
+/// Vectorized `dst[i] = fmaF32(src[i], scale, bias)` on `n` `Float32` elements (`F32x4` FMA,
+/// single rounding in both SIMD body and tail).
+/// `src` and `dst` may be disjoint or identical (`src == dst`); partial overlap is undefined.
+/// No-op when `n <= 0`.
+pub def affineF32Ptr(src: Ptr, dst: Ptr, n: Int, scale: Float32, bias: Float32): Void =
+    if (n <= 0) ()
+    else {
+        let vs: F32x4 = splat(scale);
+        let vb: F32x4 = splat(bias);
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            let x: F32x4 = simdLoadPtr(src, k * 4);
+            simdStorePtr(dst, k * 4, simdFma(x, vs, vb));
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            writeF32Le(dst, k * 4, fmaF32(readF32Le(src, k * 4), scale, bias));
+            i <- k + 1
+        }
     }
-}
 
-/// Vectorized AXPY `y[i] += alpha * x[i]` on `n` `Float32` elements (`F32x4` FMA).
-pub def axpyF32Ptr(x: Ptr, y: Ptr, n: Int, alpha: Float32): Void = {
-    let va: F32x4 = splat(alpha);
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        let vx: F32x4 = simdLoadPtr(x, k * 4);
-        let vy: F32x4 = simdLoadPtr(y, k * 4);
-        simdStorePtr(y, k * 4, simdFma(vx, va, vy));
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        let off = k * 4;
-        writeF32Le(y, off, readF32Le(x, off) * alpha + readF32Le(y, off));
-        i <- k + 1
+/// Vectorized AXPY `y[i] = fmaF32(x[i], alpha, y[i])` on `n` `Float32` elements (`F32x4` FMA,
+/// single rounding in both SIMD body and tail).
+/// `x` and `y` may be disjoint or identical (`x == y`); partial overlap is undefined.
+/// No-op when `n <= 0`.
+pub def axpyF32Ptr(x: Ptr, y: Ptr, n: Int, alpha: Float32): Void =
+    if (n <= 0) ()
+    else {
+        let va: F32x4 = splat(alpha);
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            let vx: F32x4 = simdLoadPtr(x, k * 4);
+            let vy: F32x4 = simdLoadPtr(y, k * 4);
+            simdStorePtr(y, k * 4, simdFma(vx, va, vy));
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            let off = k * 4;
+            writeF32Le(y, off, fmaF32(readF32Le(x, off), alpha, readF32Le(y, off)));
+            i <- k + 1
+        }
     }
-}
 
 /// Vectorized inner product `sum(x[i] * y[i])` over `n` `Float32` elements (`F32x4` FMA).
-pub def dotF32Ptr(x: Ptr, y: Ptr, n: Int): Float32 = {
-    let acc0: Cell F32x4 = cell zero();
-    let acc1: Cell F32x4 = cell zero();
-    let i = cell 0;
-    let lim8 = n - 7;
-    while (@i < lim8) {
-        let k = @i;
-        let x0: F32x4 = simdLoadPtr(x, k * 4);
-        let y0: F32x4 = simdLoadPtr(y, k * 4);
-        let x1: F32x4 = simdLoadPtr(x, (k + 4) * 4);
-        let y1: F32x4 = simdLoadPtr(y, (k + 4) * 4);
-        acc0 <- simdFma(x0, y0, @acc0);
-        acc1 <- simdFma(x1, y1, @acc1);
-        i <- k + 8
-    };
-    let lim4 = n - 3;
-    while (@i < lim4) {
-        let k = @i;
-        let x0: F32x4 = simdLoadPtr(x, k * 4);
-        let y0: F32x4 = simdLoadPtr(y, k * 4);
-        acc0 <- simdFma(x0, y0, @acc0);
-        i <- k + 4
-    };
-    let s = cell reduceAdd(@acc0 + @acc1);
-    while (@i < n) {
-        let k = @i;
-        let off = k * 4;
-        s <- @s + readF32Le(x, off) * readF32Le(y, off);
-        i <- k + 1
-    };
-    @s
-}
+/// Uses 8-lane unrolled `Float32` SIMD accumulators (reduction order differs from serial summation).
+/// Returns `0.0f32` when `n <= 0`.
+pub def dotF32Ptr(x: Ptr, y: Ptr, n: Int): Float32 =
+    if (n <= 0) floatToF32(0.0)
+    else {
+        let acc0: Cell F32x4 = cell zero();
+        let acc1: Cell F32x4 = cell zero();
+        let i = cell 0;
+        let lim8 = n - 7;
+        while (@i < lim8) {
+            let k = @i;
+            let x0: F32x4 = simdLoadPtr(x, k * 4);
+            let y0: F32x4 = simdLoadPtr(y, k * 4);
+            let x1: F32x4 = simdLoadPtr(x, (k + 4) * 4);
+            let y1: F32x4 = simdLoadPtr(y, (k + 4) * 4);
+            acc0 <- simdFma(x0, y0, @acc0);
+            acc1 <- simdFma(x1, y1, @acc1);
+            i <- k + 8
+        };
+        let lim4 = n - 3;
+        while (@i < lim4) {
+            let k = @i;
+            let x0: F32x4 = simdLoadPtr(x, k * 4);
+            let y0: F32x4 = simdLoadPtr(y, k * 4);
+            acc0 <- simdFma(x0, y0, @acc0);
+            i <- k + 4
+        };
+        let s = cell reduceAdd(@acc0 + @acc1);
+        while (@i < n) {
+            let k = @i;
+            let off = k * 4;
+            s <- fmaF32(readF32Le(x, off), readF32Le(y, off), @s);
+            i <- k + 1
+        };
+        @s
+    }
 
-/// Vectorized sum over `n` `Float32` elements (`F32x4`).
-pub def sumF32Ptr(src: Ptr, n: Int): Float32 = {
-    let acc0: Cell F32x4 = cell zero();
-    let acc1: Cell F32x4 = cell zero();
-    let i = cell 0;
-    let lim8 = n - 7;
-    while (@i < lim8) {
-        let k = @i;
-        let x0: F32x4 = simdLoadPtr(src, k * 4);
-        let x1: F32x4 = simdLoadPtr(src, (k + 4) * 4);
-        acc0 <- @acc0 + x0;
-        acc1 <- @acc1 + x1;
-        i <- k + 8
-    };
-    let lim4 = n - 3;
-    while (@i < lim4) {
-        let k = @i;
-        let x0: F32x4 = simdLoadPtr(src, k * 4);
-        acc0 <- @acc0 + x0;
-        i <- k + 4
-    };
-    let s = cell reduceAdd(@acc0 + @acc1);
-    while (@i < n) {
-        let k = @i;
-        s <- @s + readF32Le(src, k * 4);
-        i <- k + 1
-    };
-    @s
-}
+/// Vectorized sum over `n` `Float32` elements (`F32x4`, `Float32` accumulation).
+/// Returns `0.0f32` when `n <= 0`.
+pub def sumF32Ptr(src: Ptr, n: Int): Float32 =
+    if (n <= 0) floatToF32(0.0)
+    else {
+        let acc0: Cell F32x4 = cell zero();
+        let acc1: Cell F32x4 = cell zero();
+        let i = cell 0;
+        let lim8 = n - 7;
+        while (@i < lim8) {
+            let k = @i;
+            let x0: F32x4 = simdLoadPtr(src, k * 4);
+            let x1: F32x4 = simdLoadPtr(src, (k + 4) * 4);
+            acc0 <- @acc0 + x0;
+            acc1 <- @acc1 + x1;
+            i <- k + 8
+        };
+        let lim4 = n - 3;
+        while (@i < lim4) {
+            let k = @i;
+            let x0: F32x4 = simdLoadPtr(src, k * 4);
+            acc0 <- @acc0 + x0;
+            i <- k + 4
+        };
+        let s = cell reduceAdd(@acc0 + @acc1);
+        while (@i < n) {
+            let k = @i;
+            s <- @s + readF32Le(src, k * 4);
+            i <- k + 1
+        };
+        @s
+    }
 
 /// Vectorized NaN-preserving clamp of `n` `Float32` elements into `[lo, hi]` (`F32x4`).
-/// Safe for in-place execution (`src == dst`).
-pub def clampF32Ptr(src: Ptr, dst: Ptr, n: Int, lo: Float32, hi: Float32): Void = {
-    let vLo: F32x4 = splat(lo);
-    let vHi: F32x4 = splat(hi);
-    let i = cell 0;
-    let lim = n - 3;
-    while (@i < lim) {
-        let k = @i;
-        let v: F32x4 = simdLoadPtr(src, k * 4);
-        let notNan = v ==~ v;
-        simdStorePtr(dst, k * 4, select(notNan, simdClamp(v, vLo, vHi), v));
-        i <- k + 4
-    };
-    while (@i < n) {
-        let k = @i;
-        let v = readF32Le(src, k * 4);
-        let out =
-            if (isNan32(v)) v
-            else if (v < lo) lo
-            else if (hi < v) hi
-            else v;
-        writeF32Le(dst, k * 4, out);
-        i <- k + 1
+/// `src` and `dst` may be disjoint or identical (`src == dst`); partial overlap is undefined.
+/// No-op when `n <= 0`.
+pub def clampF32Ptr(src: Ptr, dst: Ptr, n: Int, lo: Float32, hi: Float32): Void =
+    if (n <= 0) ()
+    else {
+        let vLo: F32x4 = splat(lo);
+        let vHi: F32x4 = splat(hi);
+        let i = cell 0;
+        let lim = n - 3;
+        while (@i < lim) {
+            let k = @i;
+            let v: F32x4 = simdLoadPtr(src, k * 4);
+            let notNan = v ==~ v;
+            simdStorePtr(dst, k * 4, select(notNan, simdClamp(v, vLo, vHi), v));
+            i <- k + 4
+        };
+        while (@i < n) {
+            let k = @i;
+            let v = readF32Le(src, k * 4);
+            let out =
+                if (isNan32(v)) v
+                else if (v < lo) lo
+                else if (hi < v) hi
+                else v;
+            writeF32Le(dst, k * 4, out);
+            i <- k + 1
+        }
     }
-}
 
-/// Vectorized AXPY `y[i] += alpha * x[i]` on `n` `Float` (`f64`) elements (`F64x2` FMA).
-pub def axpyF64Ptr(x: Ptr, y: Ptr, n: Int, alpha: Float): Void = {
-    let va: F64x2 = splat(alpha);
-    let i = cell 0;
-    let lim = n - 1;
-    while (@i < lim) {
-        let k = @i;
-        let vx: F64x2 = simdLoadPtr(x, k * 8);
-        let vy: F64x2 = simdLoadPtr(y, k * 8);
-        simdStorePtr(y, k * 8, simdFma(vx, va, vy));
-        i <- k + 2
-    };
-    while (@i < n) {
-        let k = @i;
-        let off = k * 8;
-        writeF64Le(y, off, readF64Le(x, off) * alpha + readF64Le(y, off));
-        i <- k + 1
+/// Vectorized AXPY `y[i] = fma(x[i], alpha, y[i])` on `n` `Float` (`f64`) elements (`F64x2` FMA,
+/// single rounding in both SIMD body and tail).
+/// `x` and `y` may be disjoint or identical (`x == y`); partial overlap is undefined.
+/// No-op when `n <= 0`.
+pub def axpyF64Ptr(x: Ptr, y: Ptr, n: Int, alpha: Float): Void =
+    if (n <= 0) ()
+    else {
+        let va: F64x2 = splat(alpha);
+        let i = cell 0;
+        let lim = n - 1;
+        while (@i < lim) {
+            let k = @i;
+            let vx: F64x2 = simdLoadPtr(x, k * 8);
+            let vy: F64x2 = simdLoadPtr(y, k * 8);
+            simdStorePtr(y, k * 8, simdFma(vx, va, vy));
+            i <- k + 2
+        };
+        while (@i < n) {
+            let k = @i;
+            let off = k * 8;
+            writeF64Le(y, off, fma(readF64Le(x, off), alpha, readF64Le(y, off)));
+            i <- k + 1
+        }
     }
-}
 
 /// Vectorized inner product `sum(x[i] * y[i])` over `n` `Float` (`f64`) elements (`F64x2` FMA).
-pub def dotF64Ptr(x: Ptr, y: Ptr, n: Int): Float = {
-    let acc0: Cell F64x2 = cell zero();
-    let acc1: Cell F64x2 = cell zero();
-    let i = cell 0;
-    let lim4 = n - 3;
-    while (@i < lim4) {
-        let k = @i;
-        let x0: F64x2 = simdLoadPtr(x, k * 8);
-        let y0: F64x2 = simdLoadPtr(y, k * 8);
-        let x1: F64x2 = simdLoadPtr(x, (k + 2) * 8);
-        let y1: F64x2 = simdLoadPtr(y, (k + 2) * 8);
-        acc0 <- simdFma(x0, y0, @acc0);
-        acc1 <- simdFma(x1, y1, @acc1);
-        i <- k + 4
-    };
-    let lim2 = n - 1;
-    while (@i < lim2) {
-        let k = @i;
-        let x0: F64x2 = simdLoadPtr(x, k * 8);
-        let y0: F64x2 = simdLoadPtr(y, k * 8);
-        acc0 <- simdFma(x0, y0, @acc0);
-        i <- k + 2
-    };
-    let s = cell reduceAdd(@acc0 + @acc1);
-    while (@i < n) {
-        let k = @i;
-        let off = k * 8;
-        s <- @s + readF64Le(x, off) * readF64Le(y, off);
-        i <- k + 1
-    };
-    @s
-}
+/// Uses 4-lane unrolled `Float` SIMD accumulators (reduction order differs from serial summation).
+/// Returns `0.0` when `n <= 0`.
+pub def dotF64Ptr(x: Ptr, y: Ptr, n: Int): Float =
+    if (n <= 0) 0.0
+    else {
+        let acc0: Cell F64x2 = cell zero();
+        let acc1: Cell F64x2 = cell zero();
+        let i = cell 0;
+        let lim4 = n - 3;
+        while (@i < lim4) {
+            let k = @i;
+            let x0: F64x2 = simdLoadPtr(x, k * 8);
+            let y0: F64x2 = simdLoadPtr(y, k * 8);
+            let x1: F64x2 = simdLoadPtr(x, (k + 2) * 8);
+            let y1: F64x2 = simdLoadPtr(y, (k + 2) * 8);
+            acc0 <- simdFma(x0, y0, @acc0);
+            acc1 <- simdFma(x1, y1, @acc1);
+            i <- k + 4
+        };
+        let lim2 = n - 1;
+        while (@i < lim2) {
+            let k = @i;
+            let x0: F64x2 = simdLoadPtr(x, k * 8);
+            let y0: F64x2 = simdLoadPtr(y, k * 8);
+            acc0 <- simdFma(x0, y0, @acc0);
+            i <- k + 2
+        };
+        let s = cell reduceAdd(@acc0 + @acc1);
+        while (@i < n) {
+            let k = @i;
+            let off = k * 8;
+            s <- fma(readF64Le(x, off), readF64Le(y, off), @s);
+            i <- k + 1
+        };
+        @s
+    }

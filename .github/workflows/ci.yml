@@ -62,6 +62,7 @@ jobs:
           sidra doc num.linalg >/dev/null
           sidra doc num.stats >/dev/null
           sidra doc num.npy >/dev/null
+          sidra doc num.simd >/dev/null
           sidra test --dev
           sidra test --release
 
@@ -155,5 +156,6 @@ jobs:
           sidra doc num.linalg >/dev/null
           sidra doc num.stats >/dev/null
           sidra doc num.npy >/dev/null
+          sidra doc num.simd >/dev/null
           sidra test --dev
           sidra test --release

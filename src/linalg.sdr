@@ -970,6 +970,7 @@ pub def cholesky(a: NdArray Float): Result Cholesky NumErr = {
 }
 
 /// Solve `A @ x = b` using a precomputed `Cholesky` factor (`dpotrs_`).
+/// Precondition: `chol` must come from a successful `cholesky(a)` factorization.
 /// Validates that `chol.factor` is a 2D square matrix matching `b`.
 pub def choleskySolve(chol: Cholesky, b: NdArray Float): Result (NdArray Float) NumErr = {
     if (immArrayLen(chol.factor.shape) != 2) {
@@ -1023,6 +1024,9 @@ pub def choleskySolve(chol: Cholesky, b: NdArray Float): Result (NdArray Float) 
 
 /// Solve `A @ X = B` for multiple right-hand sides (`B: [n, nrhs] -> X: [n, nrhs]`)
 /// using a precomputed `Cholesky` factor in a single BLAS-3 `dpotrs_` call.
+/// Precondition: `chol` must come from a successful `cholesky(a)` factorization
+/// (this function validates shapes and LP64 bounds only; it does not re-check positive-definiteness).
+/// When `n == 0` or `nrhs == 0`, returns an empty `[n, nrhs]` matrix immediately.
 pub def choleskySolveMany(chol: Cholesky, b: NdArray Float): Result (NdArray Float) NumErr = {
     if (immArrayLen(chol.factor.shape) != 2) {
         Err(RankMismatch { expected: 2, actual: immArrayLen(chol.factor.shape) })
@@ -1075,6 +1079,8 @@ pub def choleskySolveMany(chol: Cholesky, b: NdArray Float): Result (NdArray Flo
 /// returns `X: [nrhs, n]` where row `j` satisfies `A @ x_j = b_j`.
 /// Because row-major `[nrhs, n]` is memory-identical to column-major `[n, nrhs]`,
 /// no matrix transpose is performed.
+/// Precondition: `chol` must come from a successful `cholesky(a)` factorization.
+/// When `n == 0` or `nrhs == 0`, returns an empty `[nrhs, n]` matrix immediately.
 pub def choleskySolveRows(chol: Cholesky, bRows: NdArray Float): Result (NdArray Float) NumErr = {
     if (immArrayLen(chol.factor.shape) != 2) {
         Err(RankMismatch { expected: 2, actual: immArrayLen(chol.factor.shape) })
@@ -1131,7 +1137,9 @@ pub def choleskySolveRows(chol: Cholesky, bRows: NdArray Float): Result (NdArray
 
 /// Solve symmetric positive-definite system `A @ X = B` for multiple right-hand sides
 /// (`A: [n, n]`, `B: [n, nrhs] -> X: [n, nrhs]`) via a single `dposv_` call.
-/// Reads the lower triangle of row-major symmetric `A`.
+/// Reads the lower triangle of row-major symmetric `A` into a private working copy
+/// (leaving `a` and `b` untouched). When `n == 0` or `nrhs == 0`, returns an empty
+/// `[n, nrhs]` matrix immediately without factoring `A`.
 pub def solveSpdMany(a: NdArray Float, b: NdArray Float): Result (NdArray Float) NumErr = {
     if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
     else if (immArrayLen(b.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(b.shape) })
@@ -1186,6 +1194,10 @@ pub def solveSpdMany(a: NdArray Float, b: NdArray Float): Result (NdArray Float)
 /// `n x n` `Float` matrix at `a` (leading stride `lda >= n`).
 /// - `upperRowMajor == true`:  reads & factors the row-major upper triangle (`A = U^T @ U`; pairs directly with `dsyrkRaw(true, ...)`).
 /// - `upperRowMajor == false`: reads & factors the row-major lower triangle (`A = L @ L^T`; pairs directly with `dsyrkRaw(false, ...)`).
+///
+/// Error semantics: invalid dimensions/strides (`InvalidArgument` / `CapacityOverflow`) are
+/// rejected before modifying `a`. On `NotPositiveDefinite`, LAPACK has already partially
+/// overwritten the active triangle of `a`, so `a` must not be reused as an input or factor.
 pub def dpotrfRaw(upperRowMajor: Bool, n: Int, a: Ptr, lda: Int): Result Void NumErr = {
     let minLd = if (n > 1) n else 1;
     if (n < 0 || lda < minLd) {
@@ -1218,10 +1230,10 @@ pub def dpotrfRaw(upperRowMajor: Bool, n: Int, a: Ptr, lda: Int): Result Void Nu
 }
 
 /// Zero-allocation in-place multi-RHS SPD solve (`dpotrs_`) using a Cholesky factor produced
-/// by `dpotrfRaw(upperRowMajor, n, a, lda)`.
+/// by a successful `dpotrfRaw(upperRowMajor, n, a, lda)` call.
 /// `bColMajor` holds `nrhs` right-hand side columns of length `n` with column stride `ldb >= n`
 /// (equivalently, `nrhs` contiguous row-major vectors of stride `ldb`). Overwrites `bColMajor`
-/// with the solutions in a single BLAS-3 call.
+/// with the solutions in a single BLAS-3 call. No-op (`Ok(())`) when `n == 0` or `nrhs == 0`.
 pub def dpotrsRaw(
     upperRowMajor: Bool, n: Int, nrhs: Int,
     a: Ptr, lda: Int,
