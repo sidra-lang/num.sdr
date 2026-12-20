@@ -325,13 +325,13 @@ pub data OlsResid {
 // ============================================================================
 
 pub concept (Real a) => BlasFloat a {
-    blasGemmRaw: (Bool, Bool, Int, Int, Int, a, ForeignPtr, ForeignPtr, a, ForeignPtr) -> Void
-    blasGemvRaw: (Bool, Int, Int, a, ForeignPtr, ForeignPtr, a, ForeignPtr) -> Void
-    blasSyrkUpperRaw: (Bool, Int, Int, a, ForeignPtr, a, ForeignPtr) -> Void
-    blasDotRaw: (Int, ForeignPtr, ForeignPtr) -> a
+    def blasGemmRaw: (Bool, Bool, Int, Int, Int, a, ForeignPtr, ForeignPtr, a, ForeignPtr) -> Void
+    def blasGemvRaw: (Bool, Int, Int, a, ForeignPtr, ForeignPtr, a, ForeignPtr) -> Void
+    def blasSyrkUpperRaw: (Bool, Int, Int, a, ForeignPtr, a, ForeignPtr) -> Void
+    def blasDotRaw: (Int, ForeignPtr, ForeignPtr) -> a
 }
 
-pub instance BlasFloat Float {
+instance BlasFloat Float {
     def blasGemmRaw(
         transA: Bool, transB: Bool, m: Int, n: Int, k: Int,
         alpha: Float, a: ForeignPtr, b: ForeignPtr, beta: Float, c: ForeignPtr
@@ -366,7 +366,7 @@ pub instance BlasFloat Float {
         c_ddot(n, x, 1, y, 1)
 }
 
-pub instance BlasFloat Float32 {
+instance BlasFloat Float32 {
     def blasGemmRaw(
         transA: Bool, transB: Bool, m: Int, n: Int, k: Int,
         alpha: Float32, a: ForeignPtr, b: ForeignPtr, beta: Float32, c: ForeignPtr

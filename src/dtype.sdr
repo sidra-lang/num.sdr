@@ -15,16 +15,16 @@ use std.math.{
 use std.str.{intToStr, i64ToStr}
 
 /// Runtime element type descriptor for `.npy` serialization and diagnostics.
-pub data DType : Eq {
+pub data DType {
     F64,
     F32,
     I64,
     I32,
     Bool8,
-}
+} : Eq
 
 /// Structured error ADT for all fallible numerical operations.
-pub data NumErr : Eq {
+pub data NumErr {
     ShapeMismatch(String),
     RankMismatch { expected: Int, actual: Int },
     AxisOutOfBounds { axis: Int, rank: Int },
@@ -39,31 +39,31 @@ pub data NumErr : Eq {
     DTypeMismatch { expected: DType, actual: DType },
     InvalidNpy(String),
     IoError(String),
-}
+} : Eq
 
 /// Degrees-of-freedom convention for variance and standard deviation.
-pub data Dof : Eq {
+pub data Dof {
     /// Population denominator `N` (`ddof = 0`).
     Pop,
     /// Sample (Bessel-corrected) denominator `N - 1` (`ddof = 1`).
     Sample,
-}
+} : Eq
 
 /// Sort direction.
-pub data Order : Eq {
+pub data Order {
     Asc,
     Desc,
-}
+} : Eq
 
 /// Tie-breaking policy for ordinal/percentile ranking.
-pub data TieMethod : Eq {
+pub data TieMethod {
     /// Average rank among equal values (standard Spearman tie handling).
     TieAvg,
     /// Minimum rank among equal values (competition ranking).
     TieMin,
     /// Rank in order of first appearance.
     TieFirst,
-}
+} : Eq
 
 /// Format a `DType` as its canonical little-endian NumPy `.npy` descriptor string.
 pub def dtypeDescr(dt: DType): String = match dt {
@@ -175,31 +175,31 @@ pub concept Scalar a {
 
 /// Element types with a canonical NumPy `.npy` binary representation.
 pub concept (Scalar a) => NpyCodec a {
-    npyDType: a -> DType
+    def npyDType: a -> DType
 }
 
 /// Real floating-point element types (`Float` / f64 and `Float32` / f32).
 pub concept (Scalar a) => Real a {
-    realNan: () -> a
-    realIsNan: a -> Bool
-    realIsFinite: a -> Bool
-    realFromFloat64: Float -> a
-    realNeg: a -> a
-    realAbs: a -> a
-    realSqrt: a -> a
-    realExp: a -> a
-    realLog: a -> a
-    realSin: a -> a
-    realCos: a -> a
-    realTanh: a -> a
-    realFloor: a -> a
-    realCeil: a -> a
-    realPow: (a, a) -> a
-    realMin: (a, a) -> a
-    realMax: (a, a) -> a
+    def realNan: () -> a
+    def realIsNan: a -> Bool
+    def realIsFinite: a -> Bool
+    def realFromFloat64: Float -> a
+    def realNeg: a -> a
+    def realAbs: a -> a
+    def realSqrt: a -> a
+    def realExp: a -> a
+    def realLog: a -> a
+    def realSin: a -> a
+    def realCos: a -> a
+    def realTanh: a -> a
+    def realFloor: a -> a
+    def realCeil: a -> a
+    def realPow: (a, a) -> a
+    def realMin: (a, a) -> a
+    def realMax: (a, a) -> a
 }
 
-pub instance Scalar Float {
+instance Scalar Float {
     def scalarBytes(_x: Float): Int = 8
     def scalarZero(): Float = 0.0
     def scalarOne(): Float = 1.0
@@ -208,7 +208,7 @@ pub instance Scalar Float {
     def scalarToFloat64(x: Float): Float = x
 }
 
-pub instance Scalar Float32 {
+instance Scalar Float32 {
     def scalarBytes(_x: Float32): Int = 4
     def scalarZero(): Float32 = floatToF32(0.0)
     def scalarOne(): Float32 = floatToF32(1.0)
@@ -218,7 +218,7 @@ pub instance Scalar Float32 {
     def scalarToFloat32(x: Float32): Float32 = x
 }
 
-pub instance Scalar Int64 {
+instance Scalar Int64 {
     def scalarBytes(_x: Int64): Int = 8
     def scalarZero(): Int64 = intToI64(0)
     def scalarOne(): Int64 = intToI64(1)
@@ -240,7 +240,7 @@ instance Scalar Int32 {
     def scalarToFloat32(x: Int32): Float32 = intToF32(i32ToInt(x))
 }
 
-pub instance Scalar Bool {
+instance Scalar Bool {
     def scalarBytes(_x: Bool): Int = 1
     def scalarZero(): Bool = false
     def scalarOne(): Bool = true
@@ -252,15 +252,15 @@ pub instance Scalar Bool {
     def scalarToFloat32(x: Bool): Float32 = if (x) floatToF32(1.0) else floatToF32(0.0)
 }
 
-pub instance NpyCodec Float {
+instance NpyCodec Float {
     def npyDType(_x: Float): DType = F64
 }
 
-pub instance NpyCodec Float32 {
+instance NpyCodec Float32 {
     def npyDType(_x: Float32): DType = F32
 }
 
-pub instance NpyCodec Int64 {
+instance NpyCodec Int64 {
     def npyDType(_x: Int64): DType = I64
 }
 
@@ -268,11 +268,11 @@ instance NpyCodec Int32 {
     def npyDType(_x: Int32): DType = I32
 }
 
-pub instance NpyCodec Bool {
+instance NpyCodec Bool {
     def npyDType(_x: Bool): DType = Bool8
 }
 
-pub instance Real Float {
+instance Real Float {
     def realNan(): Float = nan64()
     def realIsNan(x: Float): Bool = isNan64(x)
     def realIsFinite(x: Float): Bool = isFinite64(x)
@@ -298,7 +298,7 @@ pub instance Real Float {
         else if (a > b) a else b
 }
 
-pub instance Real Float32 {
+instance Real Float32 {
     def realNan(): Float32 = nan32()
     def realIsNan(x: Float32): Bool = isNan32(x)
     def realIsFinite(x: Float32): Bool = isFinite32(x)
