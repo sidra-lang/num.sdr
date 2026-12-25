@@ -10,6 +10,7 @@
 //   64-bit arithmetic (`CapacityOverflow` on overflow).
 // - `mutGetFlat` / `mutSetFlat` / `mutSet2d` are bounds-checked (`Result _ NumErr`).
 
+use sys.ffi
 use std.list.{listLen}
 use std.str.{intToStr, i64ToStr}
 use sys.ffi.{withForeign, offset, readF64Le, writeF32Le}
@@ -248,12 +249,12 @@ pub def storageBuf(a: NdArray a): ForeignPtr = a.buf
 /// Starting byte offset into `storageBuf(a)`.
 pub def byteOffset(a: NdArray a): Int64 = a.offset * intToI64(a.elemSize)
 
-/// Borrow a contiguous `NdArray a`'s underlying data as a `$Scoped` `ScopedPtr`
+/// Borrow a contiguous `NdArray a`'s underlying data as a `local Ptr`
 /// (already offset to element 0) along with its element count `numel`, without copying.
 /// Fails with `NonContiguous` if `a` is not C-contiguous.
 ///
 /// Safety: caller must treat the borrowed pointer as read-only to preserve `NdArray` immutability.
-pub def (NoScoped r) => withContiguousPtr(a: NdArray a, f: (ScopedPtr, Int) -> r): Result r NumErr =
+pub def withContiguousPtr(a: NdArray a, f: (local Ptr, Int) ->[local] r): Result r NumErr =
     if (!a.contiguous) {
         Err(NonContiguous("withContiguousPtr: array is not C-contiguous (call contiguous first)"))
     } else {
@@ -262,9 +263,9 @@ pub def (NoScoped r) => withContiguousPtr(a: NdArray a, f: (ScopedPtr, Int) -> r
         Ok(withForeign(a.buf, (p) -> f(offset(p, bOff), n)))
     }
 
-/// Borrow a `MutNdArray a`'s underlying contiguous buffer as a `$Scoped` `ScopedPtr`
+/// Borrow a `MutNdArray a`'s underlying contiguous buffer as a `local Ptr`
 /// along with its element count `numel` for zero-boxing bulk reads/writes.
-pub def (NoScoped r) => withMutPtr(m: MutNdArray a, f: (ScopedPtr, Int) -> r): r =
+pub def withMutPtr(m: MutNdArray a, f: (local Ptr, Int) ->[local] r): r =
     withForeign(m.buf, (p) -> f(p, m.numel))
 
 /// Wrap an existing contiguous host `ForeignPtr` of known capacity `byteLen`
@@ -378,7 +379,7 @@ pub def freeze(m: MutNdArray a): NdArray a = {
     if (nbytes > intToI64(0)) {
         withForeignPtr(dst, (pd) ->
             withForeignPtr(m.buf, (ps) ->
-                scopedPtrCopyBytes(pd, intToI64(0), ps, intToI64(0), nbytes)
+                sys.ffi.copyBytes(pd, intToI64(0), ps, intToI64(0), nbytes)
             )
         )
     } else ();
@@ -417,7 +418,7 @@ pub def (Scalar a) => contiguous(a: NdArray a): NdArray a =
         if (a.contiguous && nbytes > intToI64(0)) {
             withForeignPtr(dst, (pd) ->
                 withForeignPtr(a.buf, (ps) ->
-                    scopedPtrCopyBytes(pd, intToI64(0), ps, a.offset * intToI64(a.elemSize), nbytes)
+                    sys.ffi.copyBytes(pd, intToI64(0), ps, a.offset * intToI64(a.elemSize), nbytes)
                 )
             )
         } else if (n > intToI64(0)) {
@@ -477,7 +478,7 @@ pub def (Scalar a) => thaw(a: NdArray a): MutNdArray a = {
     if (nbytes > intToI64(0)) {
         withForeignPtr(dst, (pd) ->
             withForeignPtr(c.buf, (ps) ->
-                scopedPtrCopyBytes(pd, intToI64(0), ps, intToI64(0), nbytes)
+                sys.ffi.copyBytes(pd, intToI64(0), ps, intToI64(0), nbytes)
             )
         )
     } else ();
@@ -671,7 +672,7 @@ pub def arange(start: Float, step: Float, n: Int): Result (NdArray Float) NumErr
         withForeignPtr(m.buf, (p) -> {
             let i = cell 0;
             while (@i < n) {
-                scopedPtrWriteF64Le(p, intToI64(@i) * intToI64(8), start + intToFloat(@i) * step);
+                sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), start + intToFloat(@i) * step);
                 i <- @i + 1
             }
         });
@@ -687,25 +688,25 @@ pub def linspace(start: Float, stop: Float, n: Int): Result (NdArray Float) NumE
         let m: MutNdArray Float = mutUninit([n])?;
         withForeignPtr(m.buf, (p) -> {
             if (n == 1) {
-                scopedPtrWriteF64Le(p, intToI64(0), start)
+                sys.ffi.writeF64Le(p, intToI64(0), start)
             } else if (n > 1) {
                 if (start == stop) {
                     let i = cell 0;
                     while (@i < n) {
-                        scopedPtrWriteF64Le(p, intToI64(@i) * intToI64(8), start);
+                        sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), start);
                         i <- @i + 1
                     }
                 } else {
                     let denom = intToFloat(n - 1);
-                    scopedPtrWriteF64Le(p, intToI64(0), start);
+                    sys.ffi.writeF64Le(p, intToI64(0), start);
                     let i = cell 1;
                     while (@i < n - 1) {
                         let t = intToFloat(@i) / denom;
                         let v = (1.0 - t) * start + t * stop;
-                        scopedPtrWriteF64Le(p, intToI64(@i) * intToI64(8), v);
+                        sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), v);
                         i <- @i + 1
                     };
-                    scopedPtrWriteF64Le(p, intToI64(n - 1) * intToI64(8), stop)
+                    sys.ffi.writeF64Le(p, intToI64(n - 1) * intToI64(8), stop)
                 }
             } else ()
         });
@@ -767,7 +768,7 @@ pub def (Scalar a) => toFloat64(a: NdArray a): NdArray Float = {
             while (@i < n) {
                 let srcOff = logicalToElemOffset(a, @i) * es64;
                 let v: a = scalarReadLe(ps, srcOff);
-                scopedPtrWriteF64Le(pd, @i * intToI64(8), scalarToFloat64(v));
+                sys.ffi.writeF64Le(pd, @i * intToI64(8), scalarToFloat64(v));
                 i <- @i + intToI64(1)
             }
         })

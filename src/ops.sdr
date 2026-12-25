@@ -7,6 +7,7 @@
 //   `Result (NdArray a) NumErr`.
 // - Consistent NaN propagation for IEEE-754 `minVal`/`maxVal`/`elemMin`/`elemMax`.
 
+use sys.ffi
 use std.math.{sqrt}
 use num.dtype.{
     NumErr, ShapeMismatch, RankMismatch, AxisOutOfBounds, Dof, Pop, Sample,
@@ -272,7 +273,7 @@ pub def (Scalar a) => whereMask(mask: NdArray Bool, onTrue: NdArray a, onFalse: 
                             let i = cell intToI64(0);
                             while (@i < n) {
                                 let mOff = logicalToElemOffset(mask, @i);
-                                let cond = scopedPtrByteAt(scopedPtrOffset64(pm, mOff), 0) != 0;
+                                let cond = sys.ffi.byteAt(sys.ffi.offset(pm, mOff), 0) != 0;
                                 let v: a =
                                     if (cond) scalarReadLe(pt, logicalToElemOffset(onTrue, @i) * es64)
                                     else scalarReadLe(pf, logicalToElemOffset(onFalse, @i) * es64);
@@ -325,7 +326,7 @@ pub def sumInt64(a: NdArray Int64): Int64 = {
         let acc = cell intToI64(0);
         let i = cell intToI64(0);
         while (@i < n) {
-            let v = scopedPtrReadI64Le(p, logicalToElemOffset(a, @i) * intToI64(8));
+            let v = sys.ffi.readI64Le(p, logicalToElemOffset(a, @i) * intToI64(8));
             acc <- @acc + v;
             i <- @i + intToI64(1)
         };
@@ -458,7 +459,7 @@ pub def (Scalar a) => sumAxis2d(m: NdArray a, axis: Int): Result (NdArray Float)
                             acc <- @acc + scalarToFloat64(v);
                             r <- @r + 1
                         };
-                        scopedPtrWriteF64Le(pd, c64 * intToI64(8), @acc);
+                        sys.ffi.writeF64Le(pd, c64 * intToI64(8), @acc);
                         c <- @c + 1
                     }
                 })
@@ -478,7 +479,7 @@ pub def (Scalar a) => sumAxis2d(m: NdArray a, axis: Int): Result (NdArray Float)
                             acc <- @acc + scalarToFloat64(v);
                             c <- @c + 1
                         };
-                        scopedPtrWriteF64Le(pd, r64 * intToI64(8), @acc);
+                        sys.ffi.writeF64Le(pd, r64 * intToI64(8), @acc);
                         r <- @r + 1
                     }
                 })

@@ -38,7 +38,7 @@ use num.array.{
 use num.simd.{f32ToF64Ptr, f64ToF32Ptr}
 
 extern "fopen" def c_fopen(path: String, mode: String): Option Ptr
-extern "fwrite" def c_fwrite(buf: ScopedPtr, size: Int, count: Int, stream: Ptr): Int
+extern "fwrite" def c_fwrite(buf: local Ptr, size: Int, count: Int, stream: Ptr): Int
 extern "fclose" def c_raw_fclose(stream: Ptr): Int32
 extern noalloc "fileno" def c_raw_fileno(stream: Ptr): Int32
 extern noalloc "fseek" def c_raw_fseek(stream: Ptr, off: Int, whence: Int32): Int32
@@ -53,17 +53,17 @@ extern noalloc "memcpy" def c_memcpy_ptr(dst: Ptr, src: Ptr, n: Int): Ptr
 
 // Direct system zlib (`-lz`) bindings for `.npz` Deflate decompression (LP64 `sizeof(z_stream) == 112`)
 extern "zlibVersion" def c_zlibVersion(): Ptr
-extern "inflateInit2_" def c_raw_inflateInit2(strm: ScopedPtr, windowBits: Int32, version: Ptr, streamSize: Int32): Int32
-extern "inflate" def c_raw_inflate(strm: ScopedPtr, flush: Int32): Int32
-extern "inflateEnd" def c_raw_inflateEnd(strm: ScopedPtr): Int32
+extern "inflateInit2_" def c_raw_inflateInit2(strm: local Ptr, windowBits: Int32, version: Ptr, streamSize: Int32): Int32
+extern "inflate" def c_raw_inflate(strm: local Ptr, flush: Int32): Int32
+extern "inflateEnd" def c_raw_inflateEnd(strm: local Ptr): Int32
 extern noalloc "crc32" def c_raw_crc32(crc: Int, buf: Ptr, len: Int32): Int
 
 def c_fclose(stream: Ptr): Int = i32ToInt(c_raw_fclose(stream))
 def c_munmap(addr: Ptr, len: Int): Int = i32ToInt(c_raw_munmap(addr, len))
-def c_inflateInit2(strm: ScopedPtr, windowBits: Int, version: Ptr, streamSize: Int): Int =
+def c_inflateInit2(strm: local Ptr, windowBits: Int, version: Ptr, streamSize: Int): Int =
     i32ToInt(c_raw_inflateInit2(strm, intToI32(windowBits), version, intToI32(streamSize)))
-def c_inflate(strm: ScopedPtr, flush: Int): Int = i32ToInt(c_raw_inflate(strm, intToI32(flush)))
-def c_inflateEnd(strm: ScopedPtr): Int = i32ToInt(c_raw_inflateEnd(strm))
+def c_inflate(strm: local Ptr, flush: Int): Int = i32ToInt(c_raw_inflate(strm, intToI32(flush)))
+def c_inflateEnd(strm: local Ptr): Int = i32ToInt(c_raw_inflateEnd(strm))
 def c_crc32(crc: Int, buf: Ptr, len: Int): Int = c_raw_crc32(crc, buf, intToI32(len))
 
 /// Parsed metadata header of a `.npy` file or `.npz` member.
@@ -1178,7 +1178,7 @@ def verifyCrc32(bufPtr: Ptr, byteLen: Int, expectedCrc: Int): Result Void NumErr
 // Single-Pass Streaming Zlib Raw Deflate Engine (Zero Compressed Copy)
 // ============================================================================
 
-def initRawInflateStream(strm: ScopedPtr): Int = {
+def initRawInflateStream(strm: local Ptr): Int = {
     let z = cell 0;
     while (@z < 112) {
         setByte(strm, @z, 0);
@@ -1190,7 +1190,7 @@ def initRawInflateStream(strm: ScopedPtr): Int = {
 // Inflate into `dst[0 .. wantBytes)` from `srcPtr[0 .. compSize)`, updating `inOff`,
 // `totalOut`, `streamDone`. Returns `(producedBytes, lastRc)`.
 def inflateChunkIntoPtr(
-    strm: ScopedPtr,
+    strm: local Ptr,
     srcPtr: Ptr,
     compSize: Int,
     inOff: Cell Int,
@@ -1306,7 +1306,7 @@ def inflateDeflateHeaderOnly(srcPtr: Ptr, compSize: Int, uncompSize: Int): Resul
 // Finish inflating any trailing bytes after payload + verify exact `Z_STREAM_END`,
 // zero leftover compressed input, exact `uncompSize`, and exact CRC-32.
 def finishAndVerifyInflate(
-    strm: ScopedPtr,
+    strm: local Ptr,
     srcPtr: Ptr,
     compSize: Int,
     uncompSize: Int,

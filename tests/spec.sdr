@@ -1,6 +1,7 @@
 // Comprehensive unit, mathematical-identity, `.npy` roundtrip, and Astra
 // regression probe test suite (`num.sdr`).
 
+use sys.ffi
 use std.math.{abs, fma, fmaF32}
 use std.str.{intToStr, i64ToStr}
 use std.list.{listLen}
@@ -14,15 +15,15 @@ extern noalloc "malloc" def test_malloc(sz: Int): Ptr
 extern noalloc "free" def test_free(p: Ptr): Void
 
 extern "fopen" def test_fopen(path: String, mode: String): Ptr
-extern "fread" def test_fread(buf: ScopedPtr, size: Int64, count: Int64, stream: Ptr): Int64
-extern "fwrite" def test_fwrite(buf: ScopedPtr, size: Int64, count: Int64, stream: Ptr): Int64
+extern "fread" def test_fread(buf: local Ptr, size: Int64, count: Int64, stream: Ptr): Int64
+extern "fwrite" def test_fwrite(buf: local Ptr, size: Int64, count: Int64, stream: Ptr): Int64
 extern "fseek" def test_raw_fseek(stream: Ptr, offset: Int64, whence: Int32): Int32
 extern "ftell" def test_ftell(stream: Ptr): Int64
 extern "fclose" def test_raw_fclose(stream: Ptr): Int32
-extern noalloc "crc32" def test_raw_crc32(crc: Int64, buf: ScopedPtr, len: Int32): Int64
+extern noalloc "crc32" def test_raw_crc32(crc: Int64, buf: local Ptr, len: Int32): Int64
 def test_fseek(stream: Ptr, offset: Int64, whence: Int): Int = i32ToInt(test_raw_fseek(stream, offset, intToI32(whence)))
 def test_fclose(stream: Ptr): Int = i32ToInt(test_raw_fclose(stream))
-def test_crc32(crc: Int64, buf: ScopedPtr, len: Int): Int64 = test_raw_crc32(crc, buf, intToI32(len))
+def test_crc32(crc: Int64, buf: local Ptr, len: Int): Int64 = test_raw_crc32(crc, buf, intToI32(len))
 
 def readFileBytesTest(path: String): (ForeignPtr, Int) = {
     let fp = test_fopen(path, "rb");
@@ -35,30 +36,30 @@ def readFileBytesTest(path: String): (ForeignPtr, Int) = {
     (buf, sz)
 }
 
-def putU16Le(p: ScopedPtr, off: Int, v: Int): Void = {
-    scopedPtrSetByte(p, off, v & 255);
-    scopedPtrSetByte(p, off + 1, (v >> 8) & 255)
+def putU16Le(p: local Ptr, off: Int, v: Int): Void = {
+    sys.ffi.setByte(p, off, v & 255);
+    sys.ffi.setByte(p, off + 1, (v >> 8) & 255)
 }
 
-def putU32Le(p: ScopedPtr, off: Int, v: Int64): Void = {
-    scopedPtrSetByte(p, off, i64ToInt(v & intToI64(255)));
-    scopedPtrSetByte(p, off + 1, i64ToInt((v >> 8) & intToI64(255)));
-    scopedPtrSetByte(p, off + 2, i64ToInt((v >> 16) & intToI64(255)));
-    scopedPtrSetByte(p, off + 3, i64ToInt((v >> 24) & intToI64(255)))
+def putU32Le(p: local Ptr, off: Int, v: Int64): Void = {
+    sys.ffi.setByte(p, off, i64ToInt(v & intToI64(255)));
+    sys.ffi.setByte(p, off + 1, i64ToInt((v >> 8) & intToI64(255)));
+    sys.ffi.setByte(p, off + 2, i64ToInt((v >> 16) & intToI64(255)));
+    sys.ffi.setByte(p, off + 3, i64ToInt((v >> 24) & intToI64(255)))
 }
 
-def copyStrToBuf(dst: ScopedPtr, off: Int, s: String): Void = {
+def copyStrToBuf(dst: local Ptr, off: Int, s: String): Void = {
     let n = strLen(s);
     let i = cell 0;
     while (@i < n) {
-        scopedPtrSetByte(dst, off + @i, strByteAt(s, @i));
+        sys.ffi.setByte(dst, off + @i, strByteAt(s, @i));
         i <- @i + 1
     }
 }
 
-def copyBytesToBuf(dst: ScopedPtr, dstOff: Int, src: ForeignPtr, n: Int): Void = {
+def copyBytesToBuf(dst: local Ptr, dstOff: Int, src: ForeignPtr, n: Int): Void = {
     withForeignPtr(src, (sp) -> {
-        scopedPtrCopyBytes(dst, intToI64(dstOff), sp, intToI64(0), intToI64(n))
+        sys.ffi.copyBytes(dst, intToI64(dstOff), sp, intToI64(0), intToI64(n))
     })
 }
 
@@ -134,12 +135,12 @@ def wrapRawDeflateBlock(src: ForeignPtr, n: Int, extraTrailingByte: Bool): (Fore
     let out = allocRawBytes(intToI64(outLen));
     let nlen = 65535 - n;
     withForeignPtr(out, (p) -> {
-        scopedPtrSetByte(p, 0, 1); // BFINAL=1, BTYPE=00 (stored block)
+        sys.ffi.setByte(p, 0, 1); // BFINAL=1, BTYPE=00 (stored block)
         putU16Le(p, 1, n);
         putU16Le(p, 3, nlen);
         copyBytesToBuf(p, 5, src, n);
         if (extraTrailingByte) {
-            scopedPtrSetByte(p, 5 + n, 0)
+            sys.ffi.setByte(p, 5 + n, 0)
         } else { () }
     });
     (out, outLen)
@@ -150,19 +151,19 @@ def writeRawNpyV1(path: String, hdr: String): Void = {
     let total = 10 + hLen;
     let buf = allocRawBytes(intToI64(total));
     withForeignPtr(buf, (p) -> {
-        scopedPtrSetByte(p, 0, 147);
-        scopedPtrSetByte(p, 1, 78);
-        scopedPtrSetByte(p, 2, 85);
-        scopedPtrSetByte(p, 3, 77);
-        scopedPtrSetByte(p, 4, 80);
-        scopedPtrSetByte(p, 5, 89);
-        scopedPtrSetByte(p, 6, 1);
-        scopedPtrSetByte(p, 7, 0);
-        scopedPtrSetByte(p, 8, hLen & 255);
-        scopedPtrSetByte(p, 9, (hLen >> 8) & 255);
+        sys.ffi.setByte(p, 0, 147);
+        sys.ffi.setByte(p, 1, 78);
+        sys.ffi.setByte(p, 2, 85);
+        sys.ffi.setByte(p, 3, 77);
+        sys.ffi.setByte(p, 4, 80);
+        sys.ffi.setByte(p, 5, 89);
+        sys.ffi.setByte(p, 6, 1);
+        sys.ffi.setByte(p, 7, 0);
+        sys.ffi.setByte(p, 8, hLen & 255);
+        sys.ffi.setByte(p, 9, (hLen >> 8) & 255);
         let i = cell 0;
         while (@i < hLen) {
-            scopedPtrSetByte(p, 10 + @i, strByteAt(hdr, @i));
+            sys.ffi.setByte(p, 10 + @i, strByteAt(hdr, @i));
             i <- @i + 1
         }
     });
