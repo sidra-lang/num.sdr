@@ -5,7 +5,7 @@ Sidra-idiomatic CPU numerical arrays, BLAS/LAPACK linear algebra, NaN-aware stat
 ## Design Boundaries
 
 - **CPU numerical layer only**: No reverse-mode autograd (belongs in `tensor.sdr`), no GPU shader/kernel compilation (belongs in `kernel.sdr`), no SQL/DataFrame relational engine (belongs in `tabular.sdr`).
-- **Zero custom C code**: Keep all array kernels, sorting, statistics, and `.npy` parsing in pure Sidra (`ForeignPtr` / `ScopedPtr` / `std.simd`). Use direct `extern noalloc` bindings + `[[target.native.when]]` in `sidra.toml` for platform BLAS/LAPACK.
+- **Zero custom C code**: Keep all array kernels, sorting, statistics, and `.npy` parsing in pure Sidra (`ForeignPtr` / `local Ptr` / `std.simd`). Use direct `extern noalloc` bindings + `[[target.native.when]]` in `sidra.toml` for platform BLAS/LAPACK.
 - **Sidra Taste**:
   - Zero `Mk*` constructor prefixes; use single-constructor record shorthands (`Cholesky`, `Eigh`, `Svd`, `Lstsq`, `NpyHeader`).
   - No silent broadcasting or silent `NaN` swallowing on singular/non-SPD systems: return `Result _ NumErr`.

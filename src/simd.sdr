@@ -16,14 +16,14 @@ use std.simd.{
     I8x16, I16x8, I32x4, I64x2, F32x4, F64x2, Mask, L4, L2, I32,
     splat, zero, widenLo, widenHi, narrow, narrowSat,
     castSimd, maskCast, select, simdFma, simdClamp, simdRound, reduceAdd, extract,
-    simdLoadPtr, simdStorePtr, simdLoadScoped, simdStoreScoped,
+    simdLoadPtr, simdStorePtr,
     (==~)
 }
 use sys.ffi.{readI8, readF32Le, readF64Le, writeF32Le, writeF64Le, setByte}
 use num.dtype.{isNan32}
 
 // ============================================================================
-// IEEE-754 Float32 <-> Float64 Batch Conversions (Ptr & ScopedPtr)
+// IEEE-754 Float32 <-> Float64 Batch Conversions (Ptr & local Ptr)
 // ============================================================================
 
 /// Vectorized batch widening of `n` contiguous `Float32` values to `Float` (`f64`).
@@ -53,18 +53,18 @@ pub def f32ToF64Ptr(src: Ptr, dst: Ptr, n: Int): Void =
 /// on `$Scoped` buffers (with byte offsets `srcByteOff`, `dstByteOff`).
 /// The byte ranges `[src + srcByteOff, +4*n)` and `[dst + dstByteOff, +8*n)` must not overlap.
 /// No-op when `n <= 0`.
-pub def f32ToF64Scoped(src: ScopedPtr, srcByteOff: Int, dst: ScopedPtr, dstByteOff: Int, n: Int): Void =
+pub def f32ToF64Scoped(src: local Ptr, srcByteOff: Int, dst: local Ptr, dstByteOff: Int, n: Int): Void =
     if (n <= 0) ()
     else {
         let i = cell 0;
         let lim = n - 3;
         while (@i < lim) {
             let k = @i;
-            let v: F32x4 = simdLoadScoped(src, srcByteOff + k * 4);
+            let v: F32x4 = simdLoadPtr(src, srcByteOff + k * 4);
             let lo: F64x2 = widenLo(v);
             let hi: F64x2 = widenHi(v);
-            simdStoreScoped(dst, dstByteOff + k * 8, lo);
-            simdStoreScoped(dst, dstByteOff + (k + 2) * 8, hi);
+            simdStorePtr(dst, dstByteOff + k * 8, lo);
+            simdStorePtr(dst, dstByteOff + (k + 2) * 8, hi);
             i <- k + 4
         };
         while (@i < n) {
@@ -100,17 +100,17 @@ pub def f64ToF32Ptr(src: Ptr, dst: Ptr, n: Int): Void =
 /// on `$Scoped` buffers (with byte offsets `srcByteOff`, `dstByteOff`).
 /// The byte ranges `[src + srcByteOff, +8*n)` and `[dst + dstByteOff, +4*n)` must not overlap.
 /// No-op when `n <= 0`.
-pub def f64ToF32Scoped(src: ScopedPtr, srcByteOff: Int, dst: ScopedPtr, dstByteOff: Int, n: Int): Void =
+pub def f64ToF32Scoped(src: local Ptr, srcByteOff: Int, dst: local Ptr, dstByteOff: Int, n: Int): Void =
     if (n <= 0) ()
     else {
         let i = cell 0;
         let lim = n - 3;
         while (@i < lim) {
             let k = @i;
-            let lo: F64x2 = simdLoadScoped(src, srcByteOff + k * 8);
-            let hi: F64x2 = simdLoadScoped(src, srcByteOff + (k + 2) * 8);
+            let lo: F64x2 = simdLoadPtr(src, srcByteOff + k * 8);
+            let hi: F64x2 = simdLoadPtr(src, srcByteOff + (k + 2) * 8);
             let out: F32x4 = narrow(lo, hi);
-            simdStoreScoped(dst, dstByteOff + k * 4, out);
+            simdStorePtr(dst, dstByteOff + k * 4, out);
             i <- k + 4
         };
         while (@i < n) {

@@ -5,8 +5,9 @@
 // - `concept (Scalar a) => NpyCodec a` models `.npy` serialization independently.
 // - Arithmetic (`add`/`sub`/`mul`/`div`) reuses Sidra's built-in `Add`/`Sub`/`Mul`/`Div`.
 // - `concept (Scalar a) => Real a` covers floating-point transcendental & NaN semantics.
-// - All 64-bit byte offsets advance via `scopedPtrOffset64` (zero 32-bit truncation).
+// - All 64-bit byte offsets advance via `sys.ffi.offset` (zero 32-bit truncation).
 
+use sys.ffi
 use std.generic
 use std.math.{
     exp, log, sqrt, sin, cos, tanh, abs, floor, ceil, pow,
@@ -167,8 +168,8 @@ pub concept Scalar a {
     def scalarBytes(x: a): Int
     def scalarZero(): a
     def scalarOne(): a
-    def scalarReadLe(p: ScopedPtr, byteOff: Int64): a
-    def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: a): Void
+    def scalarReadLe(p: local Ptr, byteOff: Int64): a
+    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: a): Void
     def scalarToFloat64(x: a): Float
     def scalarToFloat32(x: a): Float32 = floatToF32(scalarToFloat64(x))
 }
@@ -203,8 +204,8 @@ instance Scalar Float {
     def scalarBytes(_x: Float): Int = 8
     def scalarZero(): Float = 0.0
     def scalarOne(): Float = 1.0
-    def scalarReadLe(p: ScopedPtr, byteOff: Int64): Float = scopedPtrReadF64Le(p, byteOff)
-    def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Float): Void = scopedPtrWriteF64Le(p, byteOff, v)
+    def scalarReadLe(p: local Ptr, byteOff: Int64): Float = sys.ffi.readF64Le(p, byteOff)
+    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Float): Void = sys.ffi.writeF64Le(p, byteOff, v)
     def scalarToFloat64(x: Float): Float = x
 }
 
@@ -212,8 +213,8 @@ instance Scalar Float32 {
     def scalarBytes(_x: Float32): Int = 4
     def scalarZero(): Float32 = floatToF32(0.0)
     def scalarOne(): Float32 = floatToF32(1.0)
-    def scalarReadLe(p: ScopedPtr, byteOff: Int64): Float32 = scopedPtrReadF32Le64(p, byteOff)
-    def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Float32): Void = scopedPtrWriteF32Le64(p, byteOff, v)
+    def scalarReadLe(p: local Ptr, byteOff: Int64): Float32 = sys.ffi.readF32Le(p, byteOff)
+    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Float32): Void = sys.ffi.writeF32Le(p, byteOff, v)
     def scalarToFloat64(x: Float32): Float = f32ToFloat(x)
     def scalarToFloat32(x: Float32): Float32 = x
 }
@@ -222,8 +223,8 @@ instance Scalar Int64 {
     def scalarBytes(_x: Int64): Int = 8
     def scalarZero(): Int64 = intToI64(0)
     def scalarOne(): Int64 = intToI64(1)
-    def scalarReadLe(p: ScopedPtr, byteOff: Int64): Int64 = scopedPtrReadI64Le(p, byteOff)
-    def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Int64): Void = scopedPtrWriteI64Le(p, byteOff, v)
+    def scalarReadLe(p: local Ptr, byteOff: Int64): Int64 = sys.ffi.readI64Le(p, byteOff)
+    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Int64): Void = sys.ffi.writeI64Le(p, byteOff, v)
     def scalarToFloat64(x: Int64): Float = i64ToFloat(x)
     def scalarToFloat32(x: Int64): Float32 = intToF32(x)
 }
@@ -232,10 +233,10 @@ instance Scalar Int32 {
     def scalarBytes(_x: Int32): Int = 4
     def scalarZero(): Int32 = 0i32
     def scalarOne(): Int32 = 1i32
-    def scalarReadLe(p: ScopedPtr, byteOff: Int64): Int32 =
-        intToI32(scopedPtrReadI32Le(scopedPtrOffset64(p, byteOff), 0))
-    def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Int32): Void =
-        scopedPtrWriteI32Le(scopedPtrOffset64(p, byteOff), 0, i32ToInt(v))
+    def scalarReadLe(p: local Ptr, byteOff: Int64): Int32 =
+        intToI32(sys.ffi.readI32Le(sys.ffi.offset(p, byteOff), 0))
+    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Int32): Void =
+        sys.ffi.writeI32Le(sys.ffi.offset(p, byteOff), 0, i32ToInt(v))
     def scalarToFloat64(x: Int32): Float = intToFloat(i32ToInt(x))
     def scalarToFloat32(x: Int32): Float32 = intToF32(i32ToInt(x))
 }
@@ -244,10 +245,10 @@ instance Scalar Bool {
     def scalarBytes(_x: Bool): Int = 1
     def scalarZero(): Bool = false
     def scalarOne(): Bool = true
-    def scalarReadLe(p: ScopedPtr, byteOff: Int64): Bool =
-        scopedPtrByteAt(scopedPtrOffset64(p, byteOff), 0) != 0
-    def scalarWriteLe(p: ScopedPtr, byteOff: Int64, v: Bool): Void =
-        scopedPtrSetByte(scopedPtrOffset64(p, byteOff), 0, if (v) 1 else 0)
+    def scalarReadLe(p: local Ptr, byteOff: Int64): Bool =
+        sys.ffi.byteAt(sys.ffi.offset(p, byteOff), 0) != 0
+    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Bool): Void =
+        sys.ffi.setByte(sys.ffi.offset(p, byteOff), 0, if (v) 1 else 0)
     def scalarToFloat64(x: Bool): Float = if (x) 1.0 else 0.0
     def scalarToFloat32(x: Bool): Float32 = if (x) floatToF32(1.0) else floatToF32(0.0)
 }
