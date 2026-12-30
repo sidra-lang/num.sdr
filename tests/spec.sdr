@@ -4,11 +4,12 @@
 use sys.ffi
 use std.math.{abs, fma, fmaF32}
 use std.str.{intToStr, i64ToStr}
-use std.list.{listLen}
+use std.control.len
 use sys.fs.{removeFile}
 use sys.time.{monotonicNanos}
 use sys.ffi.{withForeign, offset, readI8, readF32Le, readF64Le, writeF32Le, writeF64Le, setByte, copyBytes}
 use num.*
+use num.array
 use num.array.{storageBuf, unsafeFromHostBuf, allocRawBytes}
 
 extern noalloc "malloc" def test_malloc(sz: Int): Ptr
@@ -192,7 +193,7 @@ def testArrayViewsAndImmutability(): Void = {
         [4.0, 5.0, 6.0],
     ]));
     assert(ndim(m) == 2);
-    assert(len(m) == 6);
+    assert(num.array.len(m) == 6);
     assert(isContiguous(m));
     assert(approx(expectOk(get2(m, 1, 2)), 6.0, 1.0e-12));
 
@@ -207,7 +208,7 @@ def testArrayViewsAndImmutability(): Void = {
     // O(1) zero-copy column view (strided)
     let c1 = expectOk(col(m, 1));
     assert(!isContiguous(c1));
-    assert(len(c1) == 2);
+    assert(num.array.len(c1) == 2);
     assert(approx(expectOk(get1(c1, 0)), 2.0, 1.0e-12));
     assert(approx(expectOk(get1(c1, 1)), 5.0, 1.0e-12));
 
@@ -251,7 +252,7 @@ def testArrayViewsAndImmutability(): Void = {
 
     // f32 & Int arrays + unsafeFromHostBuf capacity check
     let f32Arr = toFloat32(m);
-    assert(len(f32Arr) == 6);
+    assert(num.array.len(f32Arr) == 6);
     assert(approx(f32ToFloat(expectOk(get2(f32Arr, 1, 2))), 6.0, 1.0e-6));
     let badWrap: Result (NdArray Float32) NumErr = unsafeFromHostBuf([2, 3], storageBuf(f32Arr), intToI64(12));
     assert(expectErr(badWrap));
@@ -598,8 +599,8 @@ def testNpyRoundtrip(): Void = {
     let ef2: NdArray Float = expectOk(loadNpy(pathEmptyF2));
     assert(isContiguous(ef1));
     assert(isContiguous(ef2));
-    assert(len(expectOk(reshape(ef1, [0]))) == 0);
-    assert(len(expectOk(reshape(ef2, [0]))) == 0);
+    assert(num.array.len(expectOk(reshape(ef1, [0]))) == 0);
+    assert(num.array.len(expectOk(reshape(ef2, [0]))) == 0);
     let _ = removeFile(pathEmptyF1);
     let _ = removeFile(pathEmptyF2);
 
@@ -619,7 +620,7 @@ def testV02Features(): Void = {
     arraySet(ma, 2, 3.5);
     arraySet(ma, 3, 4.5);
     let nd = expectOk(fromMutArray(ma, 3));
-    assert(len(nd) == 3);
+    assert(num.array.len(nd) == 3);
     assert(approx(expectOk(get1(nd, 2)), 3.5, 1.0e-12));
     assert(expectErr(fromMutArray(ma, 5)));
     let maBack = expectOk(toMutArray(nd));
@@ -858,7 +859,7 @@ data ZipSpecEntry {
 }
 
 def writeMultiEntryZip(path: String, entries: List ZipSpecEntry): Void = {
-    let nEntries = listLen(entries);
+    let nEntries = len(entries);
     let lfhOffsets = arrayNew(nEntries, 0);
     let dataSize = cell 0;
     let cdSize = cell 0;
@@ -940,7 +941,7 @@ def writeMultiEntryZip(path: String, entries: List ZipSpecEntry): Void = {
 }
 
 def makeLongHeaderNpyBytes(vals: List Float): (ForeignPtr, Int) = {
-    let n = listLen(vals);
+    let n = len(vals);
     let dict = "{'descr': '<f8', 'fortran_order': False, 'shape': (" + intToStr(n) + ",), }";
     let dLen = strLen(dict);
     // Pad header well past 256 bytes (320 total) to exercise live z_stream header growth.
@@ -1084,7 +1085,7 @@ def testNpzArchiveAndBulkCopy(): Void = {
 
     // Test openNpz / npzNames / npzHas / npzInspect / npzLoad / npzLoadAsF64 / npzLoadAsF32 / closeNpz
     let arc = expectOk(openNpz(npzMulti));
-    assert(listLen(expectOk(npzNames(arc))) == 7);
+    assert(len(expectOk(npzNames(arc))) == 7);
     assert(npzHas(arc, "big"));
     assert(npzHas(arc, "big.npy"));
     assert(!npzHas(arc, "nonexistent"));
@@ -1547,7 +1548,7 @@ def testSimdPrimitives(): Void = {
 }
 
 def makeFortranI64NpyBytes(shapeStr: String, colMajorVals: List Int): (ForeignPtr, Int) = {
-    let n = listLen(colMajorVals);
+    let n = len(colMajorVals);
     let dict = "{'descr': '<i8', 'fortran_order': True, 'shape': " + shapeStr + ", }";
     let dLen = strLen(dict);
     let pad = (64 - ((10 + dLen + 1) % 64)) % 64;

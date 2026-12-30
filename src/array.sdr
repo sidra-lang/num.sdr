@@ -11,7 +11,7 @@
 // - `mutGetFlat` / `mutSetFlat` / `mutSet2d` are bounds-checked (`Result _ NumErr`).
 
 use sys.ffi
-use std.list.{listLen}
+use std.control
 use std.str.{intToStr, i64ToStr}
 use sys.ffi.{withForeign, offset, readF64Le, writeF32Le}
 use num.dtype.{
@@ -59,7 +59,7 @@ pub data MutNdArray a {
 /// Validate a `List Int` shape (all dims >= 0, checked 64-bit product) and
 /// compute row-major strides.
 pub def validateShape(dims: List Int): Result (ImmArray Int, ImmArray Int64, Int64) NumErr = {
-    let r = listLen(dims);
+    let r = std.control.len(dims);
     let shMut = arrayNew(r, 0);
     let ok = cell true;
     let cur = cell dims;
@@ -522,7 +522,7 @@ pub def (Real a) => fullNan(dims: List Int): Result (NdArray a) NumErr = {
 /// Construct an `NdArray a` from a shape and flat `List a`.
 pub def (Scalar a) => fromList(dims: List Int, xs: List a): Result (NdArray a) NumErr = {
     let (sh, st, n) = validateShape(dims)?;
-    let xlen = intToI64(listLen(xs));
+    let xlen = intToI64(std.control.len(xs));
     if (xlen != n) {
         Err(ShapeMismatch("fromList: shape " + formatShape(sh) + " requires " + i64ToStr(n) + " elements, got " + i64ToStr(xlen)))
     } else {
@@ -559,7 +559,7 @@ pub def (Scalar a) => fromList(dims: List Int, xs: List a): Result (NdArray a) N
 
 /// Construct a 1D `NdArray a` directly from a `List a`.
 pub def (Scalar a) => vec(xs: List a): NdArray a = {
-    let n = listLen(xs);
+    let n = std.control.len(xs);
     match fromList([n], xs) {
         Ok(a) -> a,
         Err(_) -> panic("num.array.vec: unreachable"),
@@ -606,8 +606,8 @@ pub def (Scalar a) => toMutArray(a: NdArray a): Result (MutArray a) NumErr = {
 pub def (Scalar a) => mat(rows: List (List a)): Result (NdArray a) NumErr = match rows {
     Nil -> zeros([0, 0]),
     Cons(firstRow, _) -> {
-        let nr = listLen(rows);
-        let nc = listLen(firstRow);
+        let nr = std.control.len(rows);
+        let nc = std.control.len(firstRow);
         let (sh, st, total) = validateShape([nr, nc])?;
         let z: a = scalarZero();
         let es = scalarBytes(z);
@@ -622,7 +622,7 @@ pub def (Scalar a) => mat(rows: List (List a)): Result (NdArray a) NumErr = matc
             while (@r < nr && @ok) {
                 match @rCur {
                     Cons(rowXs, rRest) -> {
-                        let rl = listLen(rowXs);
+                        let rl = std.control.len(rowXs);
                         if (rl != nc) {
                             ok <- false;
                             badLen <- rl
@@ -867,7 +867,7 @@ pub def (Scalar a) => get2(a: NdArray a, r: Int, c: Int): Result a NumErr = {
 /// Checked N-D element access.
 pub def (Scalar a) => getAt(a: NdArray a, idxs: List Int): Result a NumErr = {
     let r = immArrayLen(a.shape);
-    let ilen = listLen(idxs);
+    let ilen = std.control.len(idxs);
     if (ilen != r) Err(RankMismatch { expected: r, actual: ilen })
     else {
         let off = cell a.offset;
