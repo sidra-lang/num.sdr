@@ -15,11 +15,11 @@ use std.control
 use std.str.{intToStr, i64ToStr}
 use sys.ffi.{withForeign, offset, readF64Le, writeF32Le}
 use num.dtype.{
-    NumErr, ShapeMismatch, RankMismatch, AxisOutOfBounds, IndexOutOfBounds,
-    InvalidShape, InvalidArgument, CapacityOverflow, NonContiguous,
-    checkedMulNonNegI64, i32MaxVal,
-    Scalar, scalarBytes, scalarZero, scalarOne, scalarReadLe, scalarWriteLe,
-    scalarToFloat64, Real, realNan
+  NumErr, ShapeMismatch, RankMismatch, AxisOutOfBounds, IndexOutOfBounds,
+  InvalidShape, InvalidArgument, CapacityOverflow, NonContiguous,
+  checkedMulNonNegI64, i32MaxVal,
+  Scalar, scalarBytes, scalarZero, scalarOne, scalarReadLe, scalarWriteLe,
+  scalarToFloat64, Real, realNan
 }
 use num.simd.{f64ToF32Scoped, f32ToF64Scoped}
 
@@ -29,27 +29,27 @@ use num.simd.{f64ToF32Scoped, f32ToF64Scoped}
 /// `strides` are expressed in **elements** (not bytes); `offset` is the
 /// starting element offset into `buf`.
 pub data NdArray a {
-    NdArrayRepr {
-        buf: ForeignPtr,
-        offset: Int64,
-        shape: ImmArray Int,
-        strides: ImmArray Int64,
-        numel: Int64,
-        elemSize: Int,
-        contiguous: Bool,
-    },
+  NdArrayRepr {
+    buf: ForeignPtr,
+    offset: Int64,
+    shape: ImmArray Int,
+    strides: ImmArray Int64,
+    numel: Int64,
+    elemSize: Int,
+    contiguous: Bool,
+  },
 }
 
 /// Explicitly mutable N-dimensional row-major array for zero-allocation filling
 /// and in-place numerical kernels.
 pub data MutNdArray a {
-    MutNdArrayRepr {
-        buf: ForeignPtr,
-        shape: ImmArray Int,
-        strides: ImmArray Int64,
-        numel: Int64,
-        elemSize: Int,
-    },
+  MutNdArrayRepr {
+    buf: ForeignPtr,
+    shape: ImmArray Int,
+    strides: ImmArray Int64,
+    numel: Int64,
+    elemSize: Int,
+  },
 }
 
 // ============================================================================
@@ -59,147 +59,147 @@ pub data MutNdArray a {
 /// Validate a `List Int` shape (all dims >= 0, checked 64-bit product) and
 /// compute row-major strides.
 pub def validateShape(dims: List Int): Result (ImmArray Int, ImmArray Int64, Int64) NumErr = {
-    let r = std.control.len(dims);
-    let shMut = arrayNew(r, 0);
-    let ok = cell true;
-    let cur = cell dims;
-    let i = cell 0;
-    while (@i < r && @ok) {
-        match @cur {
-            Cons(d, rest) -> {
-                if (d < 0) ok <- false
-                else {
-                    arraySet(shMut, @i, d);
-                    cur <- rest;
-                    i <- @i + 1
-                }
-            },
-            Nil -> ok <- false,
+  let r = std.control.len(dims);
+  let shMut = arrayNew(r, 0);
+  let ok = cell true;
+  let cur = cell dims;
+  let i = cell 0;
+  while (@i < r && @ok) {
+    match @cur {
+      Cons(d, rest) -> {
+        if (d < 0) ok <- false
+        else {
+          arraySet(shMut, @i, d);
+          cur <- rest;
+          i <- @i + 1
         }
-    };
-    if (!@ok) Err(InvalidShape("shape dimensions must be non-negative"))
-    else {
-        let stMut = arrayNew(r, intToI64(1));
-        let stride = cell intToI64(1);
-        let overflow = cell false;
-        let k = cell (r - 1);
-        while (@k >= 0 && !@overflow) {
-            let d = arrayGet(shMut, @k);
-            arraySet(stMut, @k, @stride);
-            match checkedMulNonNegI64(@stride, intToI64(d)) {
-                Some(next) -> stride <- next,
-                None -> overflow <- true,
-            };
-            k <- @k - 1
-        };
-        if (@overflow) Err(CapacityOverflow("shape element count overflows Int64"))
-        else Ok((arrayFreeze(shMut), arrayFreeze(stMut), @stride))
+      },
+      Nil -> ok <- false,
     }
+  };
+  if (!@ok) Err(InvalidShape("shape dimensions must be non-negative"))
+  else {
+    let stMut = arrayNew(r, intToI64(1));
+    let stride = cell intToI64(1);
+    let overflow = cell false;
+    let k = cell (r - 1);
+    while (@k >= 0 && !@overflow) {
+      let d = arrayGet(shMut, @k);
+      arraySet(stMut, @k, @stride);
+      match checkedMulNonNegI64(@stride, intToI64(d)) {
+        Some(next) -> stride <- next,
+        None -> overflow <- true,
+      };
+      k <- @k - 1
+    };
+    if (@overflow) Err(CapacityOverflow("shape element count overflows Int64"))
+    else Ok((arrayFreeze(shMut), arrayFreeze(stMut), @stride))
+  }
 }
 
 /// Checked byte-size computation `numel * elemSize`.
 pub def checkedByteSize(numel: Int64, elemSize: Int): Result Int64 NumErr =
-    match checkedMulNonNegI64(numel, intToI64(elemSize)) {
-        Some(nb) -> Ok(nb),
-        None -> Err(CapacityOverflow("array byte size overflows Int64")),
-    }
+  match checkedMulNonNegI64(numel, intToI64(elemSize)) {
+    Some(nb) -> Ok(nb),
+    None -> Err(CapacityOverflow("array byte size overflows Int64")),
+  }
 
 /// Compute row-major strides and total element count from an already-validated shape.
 pub def computeRowMajorStrides(sh: ImmArray Int): (ImmArray Int64, Int64) = {
-    let r = immArrayLen(sh);
-    let stMut = arrayNew(r, intToI64(1));
-    let stride = cell intToI64(1);
-    let k = cell (r - 1);
-    while (@k >= 0) {
-        let d = immArrayGet(sh, @k);
-        arraySet(stMut, @k, @stride);
-        stride <- @stride * intToI64(d);
-        k <- @k - 1
-    };
-    (arrayFreeze(stMut), @stride)
+  let r = immArrayLen(sh);
+  let stMut = arrayNew(r, intToI64(1));
+  let stride = cell intToI64(1);
+  let k = cell (r - 1);
+  while (@k >= 0) {
+    let d = immArrayGet(sh, @k);
+    arraySet(stMut, @k, @stride);
+    stride <- @stride * intToI64(d);
+    k <- @k - 1
+  };
+  (arrayFreeze(stMut), @stride)
 }
 
 /// Check whether two shapes are identical.
 pub verified def shapesEqual(a: ImmArray Int, b: ImmArray Int): Bool = {
-    let ra = immArrayLen(a);
-    let rb = immArrayLen(b);
-    if (ra != rb) false
-    else {
-        let eq = cell true;
-        let i = cell 0;
-        while (@i < ra && @eq)
-            invariant 0 <= @i && @i <= ra
-            decreases ra - @i
-        {
-            if (immArrayGet(a, @i) != immArrayGet(b, @i)) eq <- false else ();
-            i <- @i + 1
-        };
-        @eq
-    }
+  let ra = immArrayLen(a);
+  let rb = immArrayLen(b);
+  if (ra != rb) false
+  else {
+    let eq = cell true;
+    let i = cell 0;
+    while (@i < ra && @eq)
+      invariant 0 <= @i && @i <= ra
+      decreases ra - @i
+    {
+      if (immArrayGet(a, @i) != immArrayGet(b, @i)) eq <- false else ();
+      i <- @i + 1
+    };
+    @eq
+  }
 }
 
 /// Check whether a `(shape, strides)` pair is C-contiguous (row-major).
 pub verified def isRowMajorStrides(sh: ImmArray Int, st: ImmArray Int64): Bool
-    requires immArrayLen(sh) == immArrayLen(st)
+  requires immArrayLen(sh) == immArrayLen(st)
 = {
-    let r = immArrayLen(sh);
-    let ok = cell true;
-    let expected = cell intToI64(1);
-    let k = cell (r - 1);
-    while (@k >= 0 && @ok)
-        invariant -1 <= @k && @k < r
-        decreases @k + 1
-    {
-        let d = immArrayGet(sh, @k);
-        if (d > 1) {
-            if (immArrayGet(st, @k) != @expected) ok <- false else ()
-        } else ();
-        expected <- @expected * intToI64(d);
-        k <- @k - 1
-    };
-    @ok
+  let r = immArrayLen(sh);
+  let ok = cell true;
+  let expected = cell intToI64(1);
+  let k = cell (r - 1);
+  while (@k >= 0 && @ok)
+    invariant -1 <= @k && @k < r
+    decreases @k + 1
+  {
+    let d = immArrayGet(sh, @k);
+    if (d > 1) {
+      if (immArrayGet(st, @k) != @expected) ok <- false else ()
+    } else ();
+    expected <- @expected * intToI64(d);
+    k <- @k - 1
+  };
+  @ok
 }
 
 /// Format an `ImmArray Int` shape as `"[d0, d1, ...]"`.
 pub def formatShape(sh: ImmArray Int): String = {
-    let r = immArrayLen(sh);
-    let out = cell "[";
-    let i = cell 0;
-    while (@i < r) {
-        if (@i > 0) out <- @out + ", " else ();
-        out <- @out + intToStr(immArrayGet(sh, @i));
-        i <- @i + 1
-    };
-    @out + "]"
+  let r = immArrayLen(sh);
+  let out = cell "[";
+  let i = cell 0;
+  while (@i < r) {
+    if (@i > 0) out <- @out + ", " else ();
+    out <- @out + intToStr(immArrayGet(sh, @i));
+    i <- @i + 1
+  };
+  @out + "]"
 }
 
 /// Allocate an off-heap `ForeignPtr` of `nbytes` (checked >= 0; allocates 8 bytes when 0).
 pub def allocRawBytesChecked(nbytes: Int64): Result ForeignPtr NumErr =
-    if (nbytes < intToI64(0)) Err(CapacityOverflow("negative allocation size"))
-    else Ok(foreignPtrAlloc(if (nbytes > intToI64(0)) nbytes else intToI64(8)))
+  if (nbytes < intToI64(0)) Err(CapacityOverflow("negative allocation size"))
+  else Ok(foreignPtrAlloc(if (nbytes > intToI64(0)) nbytes else intToI64(8)))
 
 /// Allocate an off-heap `ForeignPtr` (for internal callers that already verified `nbytes >= 0`).
 pub def allocRawBytes(nbytes: Int64): ForeignPtr =
-    foreignPtrAlloc(if (nbytes > intToI64(0)) nbytes else intToI64(8))
+  foreignPtrAlloc(if (nbytes > intToI64(0)) nbytes else intToI64(8))
 
 /// Compute element offset in `buf` for an N-D flat logical index `flatIdx`
 /// on a possibly strided `NdArray a`.
 pub def logicalToElemOffset(a: NdArray a, flatIdx: Int64): Int64 =
-    if (a.contiguous) a.offset + flatIdx
-    else {
-        let r = immArrayLen(a.shape);
-        let rem = cell flatIdx;
-        let off = cell a.offset;
-        let k = cell (r - 1);
-        while (@k >= 0) {
-            let d = intToI64(immArrayGet(a.shape, @k));
-            let coord = if (d > intToI64(0)) @rem % d else intToI64(0);
-            rem <- if (d > intToI64(0)) @rem / d else intToI64(0);
-            off <- @off + coord * immArrayGet(a.strides, @k);
-            k <- @k - 1
-        };
-        @off
-    }
+  if (a.contiguous) a.offset + flatIdx
+  else {
+    let r = immArrayLen(a.shape);
+    let rem = cell flatIdx;
+    let off = cell a.offset;
+    let k = cell (r - 1);
+    while (@k >= 0) {
+      let d = intToI64(immArrayGet(a.shape, @k));
+      let coord = if (d > intToI64(0)) @rem % d else intToI64(0);
+      rem <- if (d > intToI64(0)) @rem / d else intToI64(0);
+      off <- @off + coord * immArrayGet(a.strides, @k);
+      k <- @k - 1
+    };
+    @off
+  }
 
 // ============================================================================
 // Metadata & Explicit Low-Level Buffer Interop
@@ -213,29 +213,29 @@ pub def size(a: NdArray a): Int64 = a.numel
 
 /// Total number of elements as checked 32-bit `Int`.
 pub def lenChecked(a: NdArray a): Result Int NumErr =
-    if (a.numel > intToI64(i32MaxVal())) Err(CapacityOverflow("array length exceeds 32-bit Int"))
-    else Ok(i64ToInt(a.numel))
+  if (a.numel > intToI64(i32MaxVal())) Err(CapacityOverflow("array length exceeds 32-bit Int"))
+  else Ok(i64ToInt(a.numel))
 
 /// Convenience 32-bit length (use `size` or `lenChecked` for arrays > 2^31-1 elements).
 pub def len(a: NdArray a): Int = i64ToInt(a.numel)
 
 /// Dimension size along `axis` (checked).
 pub def dim(a: NdArray a, axis: Int): Result Int NumErr = {
-    let r = immArrayLen(a.shape);
-    if (axis < 0 || axis >= r) Err(AxisOutOfBounds { axis: axis, rank: r })
-    else Ok(immArrayGet(a.shape, axis))
+  let r = immArrayLen(a.shape);
+  if (axis < 0 || axis >= r) Err(AxisOutOfBounds { axis: axis, rank: r })
+  else Ok(immArrayGet(a.shape, axis))
 }
 
 /// Shape as a `List Int`.
 pub def shapeList(a: NdArray a): List Int = {
-    let r = immArrayLen(a.shape);
-    let acc = cell Nil;
-    let i = cell (r - 1);
-    while (@i >= 0) {
-        acc <- Cons(immArrayGet(a.shape, @i), @acc);
-        i <- @i - 1
-    };
-    @acc
+  let r = immArrayLen(a.shape);
+  let acc = cell Nil;
+  let i = cell (r - 1);
+  while (@i >= 0) {
+    acc <- Cons(immArrayGet(a.shape, @i), @acc);
+    i <- @i - 1
+  };
+  @acc
 }
 
 /// Whether the array is C-contiguous (row-major).
@@ -255,18 +255,18 @@ pub def byteOffset(a: NdArray a): Int64 = a.offset * intToI64(a.elemSize)
 ///
 /// Safety: caller must treat the borrowed pointer as read-only to preserve `NdArray` immutability.
 pub def withContiguousPtr(a: NdArray a, f: (local Ptr, Int) ->[local] r): Result r NumErr =
-    if (!a.contiguous) {
-        Err(NonContiguous("withContiguousPtr: array is not C-contiguous (call contiguous first)"))
-    } else {
-        let bOff = a.offset * a.elemSize;
-        let n = a.numel;
-        Ok(withForeign(a.buf, (p) -> f(offset(p, bOff), n)))
-    }
+  if (!a.contiguous) {
+    Err(NonContiguous("withContiguousPtr: array is not C-contiguous (call contiguous first)"))
+  } else {
+    let bOff = a.offset * a.elemSize;
+    let n = a.numel;
+    Ok(withForeign(a.buf, (p) -> f(offset(p, bOff), n)))
+  }
 
 /// Borrow a `MutNdArray a`'s underlying contiguous buffer as a `local Ptr`
 /// along with its element count `numel` for zero-boxing bulk reads/writes.
 pub def withMutPtr(m: MutNdArray a, f: (local Ptr, Int) ->[local] r): r =
-    withForeign(m.buf, (p) -> f(p, m.numel))
+  withForeign(m.buf, (p) -> f(p, m.numel))
 
 /// Wrap an existing contiguous host `ForeignPtr` of known capacity `byteLen`
 /// as an `NdArray a` with zero copy.
@@ -274,23 +274,23 @@ pub def withMutPtr(m: MutNdArray a, f: (local Ptr, Int) ->[local] r): r =
 /// Safety: caller guarantees `buf` holds at least `byteLen` valid bytes and will
 /// not be mutated after wrapping.
 pub def (Scalar a) => unsafeFromHostBuf(dims: List Int, buf: ForeignPtr, byteLen: Int64): Result (NdArray a) NumErr = {
-    let (sh, st, n) = validateShape(dims)?;
-    let z: a = scalarZero();
-    let es = scalarBytes(z);
-    let need = checkedByteSize(n, es)?;
-    if (byteLen < need) {
-        Err(CapacityOverflow("unsafeFromHostBuf: buffer capacity smaller than required shape bytes"))
-    } else {
-        Ok(NdArrayRepr {
-            buf: buf,
-            offset: intToI64(0),
-            shape: sh,
-            strides: st,
-            numel: n,
-            elemSize: es,
-            contiguous: true,
-        })
-    }
+  let (sh, st, n) = validateShape(dims)?;
+  let z: a = scalarZero();
+  let es = scalarBytes(z);
+  let need = checkedByteSize(n, es)?;
+  if (byteLen < need) {
+    Err(CapacityOverflow("unsafeFromHostBuf: buffer capacity smaller than required shape bytes"))
+  } else {
+    Ok(NdArrayRepr {
+      buf: buf,
+      offset: intToI64(0),
+      shape: sh,
+      strides: st,
+      numel: n,
+      elemSize: es,
+      contiguous: true,
+    })
+  }
 }
 
 // ============================================================================
@@ -299,196 +299,196 @@ pub def (Scalar a) => unsafeFromHostBuf(dims: List Int, buf: ForeignPtr, byteLen
 
 /// Allocate an uninitialized mutable row-major array from an already-validated shape.
 pub def (Scalar a) => mutUninitShape(sh: ImmArray Int): Result (MutNdArray a) NumErr = {
-    let (st, n) = computeRowMajorStrides(sh);
-    let z: a = scalarZero();
-    let es = scalarBytes(z);
-    let nbytes = checkedByteSize(n, es)?;
-    let buf = allocRawBytesChecked(nbytes)?;
-    Ok(MutNdArrayRepr { buf: buf, shape: sh, strides: st, numel: n, elemSize: es })
+  let (st, n) = computeRowMajorStrides(sh);
+  let z: a = scalarZero();
+  let es = scalarBytes(z);
+  let nbytes = checkedByteSize(n, es)?;
+  let buf = allocRawBytesChecked(nbytes)?;
+  Ok(MutNdArrayRepr { buf: buf, shape: sh, strides: st, numel: n, elemSize: es })
 }
 
 /// Allocate a mutable row-major array filled with `val`.
 pub def (Scalar a) => mutFull(dims: List Int, val: a): Result (MutNdArray a) NumErr = {
-    let (sh, st, n) = validateShape(dims)?;
-    let es = scalarBytes(val);
-    let nbytes = checkedByteSize(n, es)?;
-    let buf = allocRawBytesChecked(nbytes)?;
-    withForeignPtr(buf, (p) -> {
-        let i = cell intToI64(0);
-        let es64 = intToI64(es);
-        while (@i < n) {
-            scalarWriteLe(p, @i * es64, val);
-            i <- @i + intToI64(1)
-        }
-    });
-    Ok(MutNdArrayRepr { buf: buf, shape: sh, strides: st, numel: n, elemSize: es })
+  let (sh, st, n) = validateShape(dims)?;
+  let es = scalarBytes(val);
+  let nbytes = checkedByteSize(n, es)?;
+  let buf = allocRawBytesChecked(nbytes)?;
+  withForeignPtr(buf, (p) -> {
+    let i = cell intToI64(0);
+    let es64 = intToI64(es);
+    while (@i < n) {
+      scalarWriteLe(p, @i * es64, val);
+      i <- @i + intToI64(1)
+    }
+  });
+  Ok(MutNdArrayRepr { buf: buf, shape: sh, strides: st, numel: n, elemSize: es })
 }
 
 /// Allocate a mutable row-major array filled with zeros.
 pub def (Scalar a) => mutZeros(dims: List Int): Result (MutNdArray a) NumErr = {
-    let z: a = scalarZero();
-    mutFull(dims, z)
+  let z: a = scalarZero();
+  mutFull(dims, z)
 }
 
 /// Allocate an uninitialized mutable row-major array (for immediate full write).
 pub def (Scalar a) => mutUninit(dims: List Int): Result (MutNdArray a) NumErr = {
-    let (sh, st, n) = validateShape(dims)?;
-    let z: a = scalarZero();
-    let es = scalarBytes(z);
-    let nbytes = checkedByteSize(n, es)?;
-    let buf = allocRawBytesChecked(nbytes)?;
-    Ok(MutNdArrayRepr { buf: buf, shape: sh, strides: st, numel: n, elemSize: es })
+  let (sh, st, n) = validateShape(dims)?;
+  let z: a = scalarZero();
+  let es = scalarBytes(z);
+  let nbytes = checkedByteSize(n, es)?;
+  let buf = allocRawBytesChecked(nbytes)?;
+  Ok(MutNdArrayRepr { buf: buf, shape: sh, strides: st, numel: n, elemSize: es })
 }
 
 /// Bounds-checked read at flat row-major index in `MutNdArray a`.
 pub def (Scalar a) => mutGetFlat(m: MutNdArray a, idx: Int64): Result a NumErr =
-    if (idx < intToI64(0) || idx >= m.numel) {
-        Err(IndexOutOfBounds { index: idx, dim: m.numel })
-    } else {
-        Ok(withForeignPtr(m.buf, (p) -> scalarReadLe(p, idx * intToI64(m.elemSize))))
-    }
+  if (idx < intToI64(0) || idx >= m.numel) {
+    Err(IndexOutOfBounds { index: idx, dim: m.numel })
+  } else {
+    Ok(withForeignPtr(m.buf, (p) -> scalarReadLe(p, idx * intToI64(m.elemSize))))
+  }
 
 /// Bounds-checked write at flat row-major index in `MutNdArray a`.
 pub def (Scalar a) => mutSetFlat(m: MutNdArray a, idx: Int64, val: a): Result Void NumErr =
-    if (idx < intToI64(0) || idx >= m.numel) {
-        Err(IndexOutOfBounds { index: idx, dim: m.numel })
-    } else {
-        withForeignPtr(m.buf, (p) -> scalarWriteLe(p, idx * intToI64(m.elemSize), val));
-        Ok(())
-    }
+  if (idx < intToI64(0) || idx >= m.numel) {
+    Err(IndexOutOfBounds { index: idx, dim: m.numel })
+  } else {
+    withForeignPtr(m.buf, (p) -> scalarWriteLe(p, idx * intToI64(m.elemSize), val));
+    Ok(())
+  }
 
 /// Bounds-checked write at `(r, c)` in a 2D `MutNdArray a`.
 pub def (Scalar a) => mutSet2d(m: MutNdArray a, r: Int, c: Int, val: a): Result Void NumErr = {
-    if (immArrayLen(m.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(m.shape) })
+  if (immArrayLen(m.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(m.shape) })
+  else {
+    let rows = immArrayGet(m.shape, 0);
+    let cols = immArrayGet(m.shape, 1);
+    if (r < 0 || r >= rows) Err(IndexOutOfBounds { index: intToI64(r), dim: intToI64(rows) })
+    else if (c < 0 || c >= cols) Err(IndexOutOfBounds { index: intToI64(c), dim: intToI64(cols) })
     else {
-        let rows = immArrayGet(m.shape, 0);
-        let cols = immArrayGet(m.shape, 1);
-        if (r < 0 || r >= rows) Err(IndexOutOfBounds { index: intToI64(r), dim: intToI64(rows) })
-        else if (c < 0 || c >= cols) Err(IndexOutOfBounds { index: intToI64(c), dim: intToI64(cols) })
-        else {
-            let idx = intToI64(r) * immArrayGet(m.strides, 0) + intToI64(c);
-            mutSetFlat(m, idx, val)
-        }
+      let idx = intToI64(r) * immArrayGet(m.strides, 0) + intToI64(c);
+      mutSetFlat(m, idx, val)
     }
+  }
 }
 
 /// Freeze a `MutNdArray a` into an immutable `NdArray a` by copying its buffer.
 pub def freeze(m: MutNdArray a): NdArray a = {
-    let nbytes = m.numel * intToI64(m.elemSize);
-    let dst = allocRawBytes(nbytes);
-    if (nbytes > intToI64(0)) {
-        withForeignPtr(dst, (pd) ->
-            withForeignPtr(m.buf, (ps) ->
-                sys.ffi.copyBytes(pd, intToI64(0), ps, intToI64(0), nbytes)
-            )
-        )
-    } else ();
-    NdArrayRepr {
-        buf: dst,
-        offset: intToI64(0),
-        shape: m.shape,
-        strides: m.strides,
-        numel: m.numel,
-        elemSize: m.elemSize,
-        contiguous: true,
-    }
+  let nbytes = m.numel * intToI64(m.elemSize);
+  let dst = allocRawBytes(nbytes);
+  if (nbytes > intToI64(0)) {
+    withForeignPtr(dst, (pd) ->
+      withForeignPtr(m.buf, (ps) ->
+        sys.ffi.copyBytes(pd, intToI64(0), ps, intToI64(0), nbytes)
+      )
+    )
+  } else ();
+  NdArrayRepr {
+    buf: dst,
+    offset: intToI64(0),
+    shape: m.shape,
+    strides: m.strides,
+    numel: m.numel,
+    elemSize: m.elemSize,
+    contiguous: true,
+  }
 }
 
 /// O(1) transfer from `MutNdArray a` to immutable `NdArray a` without copying.
 /// Safety: caller must not mutate `m` afterwards.
 pub def unsafeFreeze(m: MutNdArray a): NdArray a =
-    NdArrayRepr {
-        buf: m.buf,
-        offset: intToI64(0),
-        shape: m.shape,
-        strides: m.strides,
-        numel: m.numel,
-        elemSize: m.elemSize,
-        contiguous: true,
-    }
+  NdArrayRepr {
+    buf: m.buf,
+    offset: intToI64(0),
+    shape: m.shape,
+    strides: m.strides,
+    numel: m.numel,
+    elemSize: m.elemSize,
+    contiguous: true,
+  }
 
 /// Materialize an immutable `NdArray a` into a freshly-owned contiguous `NdArray a`.
 /// Returns `a` unchanged in O(1) if already contiguous with `offset == 0`.
 pub def (Scalar a) => contiguous(a: NdArray a): NdArray a =
-    if (a.contiguous && a.offset == intToI64(0)) a
-    else {
-        let (st, n) = computeRowMajorStrides(a.shape);
-        let nbytes = n * intToI64(a.elemSize);
-        let dst = allocRawBytes(nbytes);
-        if (a.contiguous && nbytes > intToI64(0)) {
-            withForeignPtr(dst, (pd) ->
-                withForeignPtr(a.buf, (ps) ->
-                    sys.ffi.copyBytes(pd, intToI64(0), ps, a.offset * intToI64(a.elemSize), nbytes)
-                )
-            )
-        } else if (n > intToI64(0)) {
-            let es64 = intToI64(a.elemSize);
-            let r = immArrayLen(a.shape);
-            withForeignPtr(dst, (pd) ->
-                withForeignPtr(a.buf, (ps) -> {
-                    if (r == 2) {
-                        let rows = immArrayGet(a.shape, 0);
-                        let cols = immArrayGet(a.shape, 1);
-                        let s0 = immArrayGet(a.strides, 0);
-                        let s1 = immArrayGet(a.strides, 1);
-                        let baseOff = a.offset;
-                        let cols64 = intToI64(cols);
-                        let ri = cell 0;
-                        let ci = cell 0;
-                        while (@ri < rows) {
-                            let rowSrcBase = baseOff + intToI64(@ri) * s0;
-                            let rowDstBase = intToI64(@ri) * cols64;
-                            ci <- 0;
-                            while (@ci < cols) {
-                                let srcOff = (rowSrcBase + intToI64(@ci) * s1) * es64;
-                                let v: a = scalarReadLe(ps, srcOff);
-                                scalarWriteLe(pd, (rowDstBase + intToI64(@ci)) * es64, v);
-                                ci <- @ci + 1
-                            };
-                            ri <- @ri + 1
-                        }
-                    } else {
-                        let i = cell intToI64(0);
-                        while (@i < n) {
-                            let srcOff = logicalToElemOffset(a, @i) * es64;
-                            let v: a = scalarReadLe(ps, srcOff);
-                            scalarWriteLe(pd, @i * es64, v);
-                            i <- @i + intToI64(1)
-                        }
-                    }
-                })
-            )
-        } else ();
-        NdArrayRepr {
-            buf: dst,
-            offset: intToI64(0),
-            shape: a.shape,
-            strides: st,
-            numel: n,
-            elemSize: a.elemSize,
-            contiguous: true,
-        }
+  if (a.contiguous && a.offset == intToI64(0)) a
+  else {
+    let (st, n) = computeRowMajorStrides(a.shape);
+    let nbytes = n * intToI64(a.elemSize);
+    let dst = allocRawBytes(nbytes);
+    if (a.contiguous && nbytes > intToI64(0)) {
+      withForeignPtr(dst, (pd) ->
+        withForeignPtr(a.buf, (ps) ->
+          sys.ffi.copyBytes(pd, intToI64(0), ps, a.offset * intToI64(a.elemSize), nbytes)
+        )
+      )
+    } else if (n > intToI64(0)) {
+      let es64 = intToI64(a.elemSize);
+      let r = immArrayLen(a.shape);
+      withForeignPtr(dst, (pd) ->
+        withForeignPtr(a.buf, (ps) -> {
+          if (r == 2) {
+            let rows = immArrayGet(a.shape, 0);
+            let cols = immArrayGet(a.shape, 1);
+            let s0 = immArrayGet(a.strides, 0);
+            let s1 = immArrayGet(a.strides, 1);
+            let baseOff = a.offset;
+            let cols64 = intToI64(cols);
+            let ri = cell 0;
+            let ci = cell 0;
+            while (@ri < rows) {
+              let rowSrcBase = baseOff + intToI64(@ri) * s0;
+              let rowDstBase = intToI64(@ri) * cols64;
+              ci <- 0;
+              while (@ci < cols) {
+                let srcOff = (rowSrcBase + intToI64(@ci) * s1) * es64;
+                let v: a = scalarReadLe(ps, srcOff);
+                scalarWriteLe(pd, (rowDstBase + intToI64(@ci)) * es64, v);
+                ci <- @ci + 1
+              };
+              ri <- @ri + 1
+            }
+          } else {
+            let i = cell intToI64(0);
+            while (@i < n) {
+              let srcOff = logicalToElemOffset(a, @i) * es64;
+              let v: a = scalarReadLe(ps, srcOff);
+              scalarWriteLe(pd, @i * es64, v);
+              i <- @i + intToI64(1)
+            }
+          }
+        })
+      )
+    } else ();
+    NdArrayRepr {
+      buf: dst,
+      offset: intToI64(0),
+      shape: a.shape,
+      strides: st,
+      numel: n,
+      elemSize: a.elemSize,
+      contiguous: true,
     }
+  }
 
 /// Copy an immutable `NdArray a` into a fresh `MutNdArray a`.
 pub def (Scalar a) => thaw(a: NdArray a): MutNdArray a = {
-    let c = contiguous(a);
-    let nbytes = c.numel * intToI64(c.elemSize);
-    let dst = allocRawBytes(nbytes);
-    if (nbytes > intToI64(0)) {
-        withForeignPtr(dst, (pd) ->
-            withForeignPtr(c.buf, (ps) ->
-                sys.ffi.copyBytes(pd, intToI64(0), ps, intToI64(0), nbytes)
-            )
-        )
-    } else ();
-    MutNdArrayRepr {
-        buf: dst,
-        shape: c.shape,
-        strides: c.strides,
-        numel: c.numel,
-        elemSize: c.elemSize,
-    }
+  let c = contiguous(a);
+  let nbytes = c.numel * intToI64(c.elemSize);
+  let dst = allocRawBytes(nbytes);
+  if (nbytes > intToI64(0)) {
+    withForeignPtr(dst, (pd) ->
+      withForeignPtr(c.buf, (ps) ->
+        sys.ffi.copyBytes(pd, intToI64(0), ps, intToI64(0), nbytes)
+      )
+    )
+  } else ();
+  MutNdArrayRepr {
+    buf: dst,
+    shape: c.shape,
+    strides: c.strides,
+    numel: c.numel,
+    elemSize: c.elemSize,
+  }
 }
 
 // ============================================================================
@@ -497,339 +497,339 @@ pub def (Scalar a) => thaw(a: NdArray a): MutNdArray a = {
 
 /// Immutable array filled with `val`.
 pub def (Scalar a) => full(dims: List Int, val: a): Result (NdArray a) NumErr = {
-    let m = mutFull(dims, val)?;
-    Ok(unsafeFreeze(m))
+  let m = mutFull(dims, val)?;
+  Ok(unsafeFreeze(m))
 }
 
 /// Immutable array filled with zeros.
 pub def (Scalar a) => zeros(dims: List Int): Result (NdArray a) NumErr = {
-    let z: a = scalarZero();
-    full(dims, z)
+  let z: a = scalarZero();
+  full(dims, z)
 }
 
 /// Immutable array filled with ones.
 pub def (Scalar a) => ones(dims: List Int): Result (NdArray a) NumErr = {
-    let o: a = scalarOne();
-    full(dims, o)
+  let o: a = scalarOne();
+  full(dims, o)
 }
 
 /// Immutable floating-point array filled with NaN.
 pub def (Real a) => fullNan(dims: List Int): Result (NdArray a) NumErr = {
-    let nv: a = realNan();
-    full(dims, nv)
+  let nv: a = realNan();
+  full(dims, nv)
 }
 
 /// Construct an `NdArray a` from a shape and flat `List a`.
 pub def (Scalar a) => fromList(dims: List Int, xs: List a): Result (NdArray a) NumErr = {
-    let (sh, st, n) = validateShape(dims)?;
-    let xlen = intToI64(std.control.len(xs));
-    if (xlen != n) {
-        Err(ShapeMismatch("fromList: shape " + formatShape(sh) + " requires " + i64ToStr(n) + " elements, got " + i64ToStr(xlen)))
-    } else {
-        let z: a = scalarZero();
-        let es = scalarBytes(z);
-        let nbytes = checkedByteSize(n, es)?;
-        let buf = allocRawBytesChecked(nbytes)?;
-        withForeignPtr(buf, (p) -> {
-            let cur = cell xs;
-            let i = cell intToI64(0);
-            let es64 = intToI64(es);
-            while (@i < n) {
-                match @cur {
-                    Cons(v, rest) -> {
-                        scalarWriteLe(p, @i * es64, v);
-                        cur <- rest;
-                        i <- @i + intToI64(1)
-                    },
-                    Nil -> i <- n,
-                }
-            }
-        });
-        Ok(NdArrayRepr {
-            buf: buf,
-            offset: intToI64(0),
-            shape: sh,
-            strides: st,
-            numel: n,
-            elemSize: es,
-            contiguous: true,
-        })
-    }
+  let (sh, st, n) = validateShape(dims)?;
+  let xlen = intToI64(std.control.len(xs));
+  if (xlen != n) {
+    Err(ShapeMismatch("fromList: shape " + formatShape(sh) + " requires " + i64ToStr(n) + " elements, got " + i64ToStr(xlen)))
+  } else {
+    let z: a = scalarZero();
+    let es = scalarBytes(z);
+    let nbytes = checkedByteSize(n, es)?;
+    let buf = allocRawBytesChecked(nbytes)?;
+    withForeignPtr(buf, (p) -> {
+      let cur = cell xs;
+      let i = cell intToI64(0);
+      let es64 = intToI64(es);
+      while (@i < n) {
+        match @cur {
+          Cons(v, rest) -> {
+            scalarWriteLe(p, @i * es64, v);
+            cur <- rest;
+            i <- @i + intToI64(1)
+          },
+          Nil -> i <- n,
+        }
+      }
+    });
+    Ok(NdArrayRepr {
+      buf: buf,
+      offset: intToI64(0),
+      shape: sh,
+      strides: st,
+      numel: n,
+      elemSize: es,
+      contiguous: true,
+    })
+  }
 }
 
 /// Construct a 1D `NdArray a` directly from a `List a`.
 pub def (Scalar a) => vec(xs: List a): NdArray a = {
-    let n = std.control.len(xs);
-    match fromList([n], xs) {
-        Ok(a) -> a,
-        Err(_) -> panic("num.array.vec: unreachable"),
-    }
+  let n = std.control.len(xs);
+  match fromList([n], xs) {
+    Ok(a) -> a,
+    Err(_) -> panic("num.array.vec: unreachable"),
+  }
 }
 
 /// Construct a 1D `NdArray a` from the first `n` elements of a `MutArray a` (bounds-checked).
 pub def (Scalar a) => fromMutArray(arr: MutArray a, n: Int): Result (NdArray a) NumErr = {
-    let cap = arrayLen(arr);
-    if (n < 0 || n > cap) {
-        Err(IndexOutOfBounds { index: intToI64(n), dim: intToI64(cap) })
-    } else {
-        let m: MutNdArray a = mutUninit([n])?;
-        let es64 = intToI64(m.elemSize);
-        withForeignPtr(m.buf, (p) -> {
-            let i = cell 0;
-            while (@i < n) {
-                scalarWriteLe(p, intToI64(@i) * es64, arrayGet(arr, @i));
-                i <- @i + 1
-            }
-        });
-        Ok(unsafeFreeze(m))
-    }
+  let cap = arrayLen(arr);
+  if (n < 0 || n > cap) {
+    Err(IndexOutOfBounds { index: intToI64(n), dim: intToI64(cap) })
+  } else {
+    let m: MutNdArray a = mutUninit([n])?;
+    let es64 = intToI64(m.elemSize);
+    withForeignPtr(m.buf, (p) -> {
+      let i = cell 0;
+      while (@i < n) {
+        scalarWriteLe(p, intToI64(@i) * es64, arrayGet(arr, @i));
+        i <- @i + 1
+      }
+    });
+    Ok(unsafeFreeze(m))
+  }
 }
 
 /// Copy any `NdArray a` in logical row-major order into a flat `MutArray a`.
 pub def (Scalar a) => toMutArray(a: NdArray a): Result (MutArray a) NumErr = {
-    let n = lenChecked(a)?;
-    let z: a = scalarZero();
-    let out = arrayNew(n, z);
-    let es64 = intToI64(a.elemSize);
-    withForeignPtr(a.buf, (p) -> {
-        let i = cell 0;
-        while (@i < n) {
-            let v: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(@i)) * es64);
-            arraySet(out, @i, v);
-            i <- @i + 1
-        }
-    });
-    Ok(out)
+  let n = lenChecked(a)?;
+  let z: a = scalarZero();
+  let out = arrayNew(n, z);
+  let es64 = intToI64(a.elemSize);
+  withForeignPtr(a.buf, (p) -> {
+    let i = cell 0;
+    while (@i < n) {
+      let v: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(@i)) * es64);
+      arraySet(out, @i, v);
+      i <- @i + 1
+    }
+  });
+  Ok(out)
 }
 
 /// Construct a 2D `NdArray a` from a list of equal-length rows.
 pub def (Scalar a) => mat(rows: List (List a)): Result (NdArray a) NumErr = match rows {
-    Nil -> zeros([0, 0]),
-    Cons(firstRow, _) -> {
-        let nr = std.control.len(rows);
-        let nc = std.control.len(firstRow);
-        let (sh, st, total) = validateShape([nr, nc])?;
-        let z: a = scalarZero();
-        let es = scalarBytes(z);
-        let nbytes = checkedByteSize(total, es)?;
-        let buf = allocRawBytesChecked(nbytes)?;
-        let ok = cell true;
-        let badLen = cell 0;
-        withForeignPtr(buf, (p) -> {
-            let rCur = cell rows;
-            let r = cell 0;
-            let es64 = intToI64(es);
-            while (@r < nr && @ok) {
-                match @rCur {
-                    Cons(rowXs, rRest) -> {
-                        let rl = std.control.len(rowXs);
-                        if (rl != nc) {
-                            ok <- false;
-                            badLen <- rl
-                        } else {
-                            let cCur = cell rowXs;
-                            let c = cell 0;
-                            let rowOff = intToI64(@r) * intToI64(nc);
-                            while (@c < nc) {
-                                match @cCur {
-                                    Cons(v, cRest) -> {
-                                        scalarWriteLe(p, (rowOff + intToI64(@c)) * es64, v);
-                                        cCur <- cRest;
-                                        c <- @c + 1
-                                    },
-                                    Nil -> c <- nc,
-                                }
-                            };
-                            rCur <- rRest;
-                            r <- @r + 1
-                        }
-                    },
-                    Nil -> r <- nr,
+  Nil -> zeros([0, 0]),
+  Cons(firstRow, _) -> {
+    let nr = std.control.len(rows);
+    let nc = std.control.len(firstRow);
+    let (sh, st, total) = validateShape([nr, nc])?;
+    let z: a = scalarZero();
+    let es = scalarBytes(z);
+    let nbytes = checkedByteSize(total, es)?;
+    let buf = allocRawBytesChecked(nbytes)?;
+    let ok = cell true;
+    let badLen = cell 0;
+    withForeignPtr(buf, (p) -> {
+      let rCur = cell rows;
+      let r = cell 0;
+      let es64 = intToI64(es);
+      while (@r < nr && @ok) {
+        match @rCur {
+          Cons(rowXs, rRest) -> {
+            let rl = std.control.len(rowXs);
+            if (rl != nc) {
+              ok <- false;
+              badLen <- rl
+            } else {
+              let cCur = cell rowXs;
+              let c = cell 0;
+              let rowOff = intToI64(@r) * intToI64(nc);
+              while (@c < nc) {
+                match @cCur {
+                  Cons(v, cRest) -> {
+                    scalarWriteLe(p, (rowOff + intToI64(@c)) * es64, v);
+                    cCur <- cRest;
+                    c <- @c + 1
+                  },
+                  Nil -> c <- nc,
                 }
+              };
+              rCur <- rRest;
+              r <- @r + 1
             }
-        });
-        if (!@ok) {
-            Err(ShapeMismatch("mat: ragged row with length " + intToStr(@badLen) + ", expected " + intToStr(nc)))
-        } else {
-            Ok(NdArrayRepr {
-                buf: buf,
-                offset: intToI64(0),
-                shape: sh,
-                strides: st,
-                numel: total,
-                elemSize: es,
-                contiguous: true,
-            })
+          },
+          Nil -> r <- nr,
         }
-    },
+      }
+    });
+    if (!@ok) {
+      Err(ShapeMismatch("mat: ragged row with length " + intToStr(@badLen) + ", expected " + intToStr(nc)))
+    } else {
+      Ok(NdArrayRepr {
+        buf: buf,
+        offset: intToI64(0),
+        shape: sh,
+        strides: st,
+        numel: total,
+        elemSize: es,
+        contiguous: true,
+      })
+    }
+  },
 }
 
 /// Construct a 1D `NdArray Float` of `[start, start + step, ...]` with `n` points.
 pub def arange(start: Float, step: Float, n: Int): Result (NdArray Float) NumErr = {
-    if (n < 0) Err(InvalidArgument("arange: n must be >= 0"))
-    else {
-        let m: MutNdArray Float = mutUninit([n])?;
-        withForeignPtr(m.buf, (p) -> {
-            let i = cell 0;
-            while (@i < n) {
-                sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), start + intToFloat(@i) * step);
-                i <- @i + 1
-            }
-        });
-        Ok(unsafeFreeze(m))
-    }
+  if (n < 0) Err(InvalidArgument("arange: n must be >= 0"))
+  else {
+    let m: MutNdArray Float = mutUninit([n])?;
+    withForeignPtr(m.buf, (p) -> {
+      let i = cell 0;
+      while (@i < n) {
+        sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), start + intToFloat(@i) * step);
+        i <- @i + 1
+      }
+    });
+    Ok(unsafeFreeze(m))
+  }
 }
 
 /// Construct a 1D `NdArray Float` with `n` evenly spaced points from `start` to `stop` inclusive.
 /// Exact on identical endpoints (including subnormals) and overflow-safe on opposite-sign extremes.
 pub def linspace(start: Float, stop: Float, n: Int): Result (NdArray Float) NumErr = {
-    if (n < 0) Err(InvalidArgument("linspace: n must be >= 0"))
-    else {
-        let m: MutNdArray Float = mutUninit([n])?;
-        withForeignPtr(m.buf, (p) -> {
-            if (n == 1) {
-                sys.ffi.writeF64Le(p, intToI64(0), start)
-            } else if (n > 1) {
-                if (start == stop) {
-                    let i = cell 0;
-                    while (@i < n) {
-                        sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), start);
-                        i <- @i + 1
-                    }
-                } else {
-                    let denom = intToFloat(n - 1);
-                    sys.ffi.writeF64Le(p, intToI64(0), start);
-                    let i = cell 1;
-                    while (@i < n - 1) {
-                        let t = intToFloat(@i) / denom;
-                        let v = (1.0 - t) * start + t * stop;
-                        sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), v);
-                        i <- @i + 1
-                    };
-                    sys.ffi.writeF64Le(p, intToI64(n - 1) * intToI64(8), stop)
-                }
-            } else ()
-        });
-        Ok(unsafeFreeze(m))
-    }
+  if (n < 0) Err(InvalidArgument("linspace: n must be >= 0"))
+  else {
+    let m: MutNdArray Float = mutUninit([n])?;
+    withForeignPtr(m.buf, (p) -> {
+      if (n == 1) {
+        sys.ffi.writeF64Le(p, intToI64(0), start)
+      } else if (n > 1) {
+        if (start == stop) {
+          let i = cell 0;
+          while (@i < n) {
+            sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), start);
+            i <- @i + 1
+          }
+        } else {
+          let denom = intToFloat(n - 1);
+          sys.ffi.writeF64Le(p, intToI64(0), start);
+          let i = cell 1;
+          while (@i < n - 1) {
+            let t = intToFloat(@i) / denom;
+            let v = (1.0 - t) * start + t * stop;
+            sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), v);
+            i <- @i + 1
+          };
+          sys.ffi.writeF64Le(p, intToI64(n - 1) * intToI64(8), stop)
+        }
+      } else ()
+    });
+    Ok(unsafeFreeze(m))
+  }
 }
 
 /// Construct an `n x n` identity matrix.
 pub def (Scalar a) => eye(n: Int): Result (NdArray a) NumErr = {
-    if (n < 0) Err(InvalidArgument("eye: n must be >= 0"))
-    else {
-        let m: MutNdArray a = mutZeros([n, n])?;
-        let one: a = scalarOne();
-        let es64 = intToI64(m.elemSize);
-        let n64 = intToI64(n);
-        withForeignPtr(m.buf, (p) -> {
-            let i = cell intToI64(0);
-            while (@i < n64) {
-                scalarWriteLe(p, (@i * n64 + @i) * es64, one);
-                i <- @i + intToI64(1)
-            }
-        });
-        Ok(unsafeFreeze(m))
-    }
+  if (n < 0) Err(InvalidArgument("eye: n must be >= 0"))
+  else {
+    let m: MutNdArray a = mutZeros([n, n])?;
+    let one: a = scalarOne();
+    let es64 = intToI64(m.elemSize);
+    let n64 = intToI64(n);
+    withForeignPtr(m.buf, (p) -> {
+      let i = cell intToI64(0);
+      while (@i < n64) {
+        scalarWriteLe(p, (@i * n64 + @i) * es64, one);
+        i <- @i + intToI64(1)
+      }
+    });
+    Ok(unsafeFreeze(m))
+  }
 }
 
 /// Construct a 2D `NdArray a` by evaluating `f(row, col)`.
 pub def (Scalar a) => fromFn2d(rows: Int, cols: Int, f: (Int, Int) -> a): Result (NdArray a) NumErr = {
-    let m: MutNdArray a = mutUninit([rows, cols])?;
-    let es64 = intToI64(m.elemSize);
-    let cols64 = intToI64(cols);
-    withForeignPtr(m.buf, (p) -> {
-        let r = cell 0;
-        while (@r < rows) {
-            let c = cell 0;
-            let rowBase = intToI64(@r) * cols64;
-            while (@c < cols) {
-                scalarWriteLe(p, (rowBase + intToI64(@c)) * es64, f(@r, @c));
-                c <- @c + 1
-            };
-            r <- @r + 1
-        }
-    });
-    Ok(unsafeFreeze(m))
+  let m: MutNdArray a = mutUninit([rows, cols])?;
+  let es64 = intToI64(m.elemSize);
+  let cols64 = intToI64(cols);
+  withForeignPtr(m.buf, (p) -> {
+    let r = cell 0;
+    while (@r < rows) {
+      let c = cell 0;
+      let rowBase = intToI64(@r) * cols64;
+      while (@c < cols) {
+        scalarWriteLe(p, (rowBase + intToI64(@c)) * es64, f(@r, @c));
+        c <- @c + 1
+      };
+      r <- @r + 1
+    }
+  });
+  Ok(unsafeFreeze(m))
 }
 
 /// Cast any `NdArray a` to `NdArray Float` (f64).
 /// Note: `Int64` values beyond 2^53 lose low-order precision in IEEE-754 f64.
 pub def (Scalar a) => toFloat64(a: NdArray a): NdArray Float = {
-    let out: MutNdArray Float = match mutUninitShape(a.shape) {
-        Ok(m) -> m,
-        Err(e) -> panic("num.array.toFloat64: " + formatShape(a.shape) + " byte capacity overflow"),
-    };
-    let n = a.numel;
-    let es64 = intToI64(a.elemSize);
-    withForeignPtr(out.buf, (pd) ->
-        withForeignPtr(a.buf, (ps) -> {
-            let i = cell intToI64(0);
-            while (@i < n) {
-                let srcOff = logicalToElemOffset(a, @i) * es64;
-                let v: a = scalarReadLe(ps, srcOff);
-                sys.ffi.writeF64Le(pd, @i * intToI64(8), scalarToFloat64(v));
-                i <- @i + intToI64(1)
-            }
-        })
-    );
-    unsafeFreeze(out)
+  let out: MutNdArray Float = match mutUninitShape(a.shape) {
+    Ok(m) -> m,
+    Err(e) -> panic("num.array.toFloat64: " + formatShape(a.shape) + " byte capacity overflow"),
+  };
+  let n = a.numel;
+  let es64 = intToI64(a.elemSize);
+  withForeignPtr(out.buf, (pd) ->
+    withForeignPtr(a.buf, (ps) -> {
+      let i = cell intToI64(0);
+      while (@i < n) {
+        let srcOff = logicalToElemOffset(a, @i) * es64;
+        let v: a = scalarReadLe(ps, srcOff);
+        sys.ffi.writeF64Le(pd, @i * intToI64(8), scalarToFloat64(v));
+        i <- @i + intToI64(1)
+      }
+    })
+  );
+  unsafeFreeze(out)
 }
 
 /// Cast `NdArray Float` (f64) to `NdArray Float32` (f32) — ideal before zero-copy handoff to `tensor.sdr`.
 /// Uses SIMD `F64x2 -> F32x4` narrowing on contiguous arrays.
 pub def toFloat32(a: NdArray Float): NdArray Float32 = {
-    let out: MutNdArray Float32 = match mutUninitShape(a.shape) {
-        Ok(m) -> m,
-        Err(_) -> panic("num.array.toFloat32: byte capacity overflow"),
-    };
-    let n = a.numel;
-    if (n > 0) {
-        withForeign(out.buf, (pd) ->
-            withForeign(a.buf, (ps) -> {
-                if (a.contiguous) {
-                    f64ToF32Scoped(ps, a.offset * 8, pd, 0, n)
-                } else {
-                    let i = cell 0;
-                    while (@i < n) {
-                        let srcOff = logicalToElemOffset(a, @i) * 8;
-                        let v = readF64Le(ps, srcOff);
-                        writeF32Le(pd, @i * 4, floatToF32(v));
-                        i <- @i + 1
-                    }
-                }
-            })
-        )
-    } else ();
-    unsafeFreeze(out)
+  let out: MutNdArray Float32 = match mutUninitShape(a.shape) {
+    Ok(m) -> m,
+    Err(_) -> panic("num.array.toFloat32: byte capacity overflow"),
+  };
+  let n = a.numel;
+  if (n > 0) {
+    withForeign(out.buf, (pd) ->
+      withForeign(a.buf, (ps) -> {
+        if (a.contiguous) {
+          f64ToF32Scoped(ps, a.offset * 8, pd, 0, n)
+        } else {
+          let i = cell 0;
+          while (@i < n) {
+            let srcOff = logicalToElemOffset(a, @i) * 8;
+            let v = readF64Le(ps, srcOff);
+            writeF32Le(pd, @i * 4, floatToF32(v));
+            i <- @i + 1
+          }
+        }
+      })
+    )
+  } else ();
+  unsafeFreeze(out)
 }
 
 /// Fast SIMD widening cast of `NdArray Float32` (f32) to `NdArray Float` (f64).
 /// Uses `F32x4 -> F64x2` SIMD widening on contiguous arrays.
 pub def f32ToFloat64(a: NdArray Float32): NdArray Float = {
-    let out: MutNdArray Float = match mutUninitShape(a.shape) {
-        Ok(m) -> m,
-        Err(_) -> panic("num.array.f32ToFloat64: byte capacity overflow"),
-    };
-    let n = a.numel;
-    if (n > 0) {
-        withForeign(out.buf, (pd) ->
-            withForeign(a.buf, (ps) -> {
-                if (a.contiguous) {
-                    f32ToF64Scoped(ps, a.offset * 4, pd, 0, n)
-                } else {
-                    let i = cell 0;
-                    while (@i < n) {
-                        let srcOff = logicalToElemOffset(a, @i) * 4;
-                        let v = scalarReadLe(ps, srcOff);
-                        scalarWriteLe(pd, @i * 8, f32ToFloat(v));
-                        i <- @i + 1
-                    }
-                }
-            })
-        )
-    } else ();
-    unsafeFreeze(out)
+  let out: MutNdArray Float = match mutUninitShape(a.shape) {
+    Ok(m) -> m,
+    Err(_) -> panic("num.array.f32ToFloat64: byte capacity overflow"),
+  };
+  let n = a.numel;
+  if (n > 0) {
+    withForeign(out.buf, (pd) ->
+      withForeign(a.buf, (ps) -> {
+        if (a.contiguous) {
+          f32ToF64Scoped(ps, a.offset * 4, pd, 0, n)
+        } else {
+          let i = cell 0;
+          while (@i < n) {
+            let srcOff = logicalToElemOffset(a, @i) * 4;
+            let v = scalarReadLe(ps, srcOff);
+            scalarWriteLe(pd, @i * 8, f32ToFloat(v));
+            i <- @i + 1
+          }
+        }
+      })
+    )
+  } else ();
+  unsafeFreeze(out)
 }
 
 // ============================================================================
@@ -838,80 +838,80 @@ pub def f32ToFloat64(a: NdArray Float32): NdArray Float = {
 
 /// Checked 1D element access.
 pub def (Scalar a) => get1(a: NdArray a, i: Int): Result a NumErr = {
-    if (immArrayLen(a.shape) != 1) Err(RankMismatch { expected: 1, actual: immArrayLen(a.shape) })
+  if (immArrayLen(a.shape) != 1) Err(RankMismatch { expected: 1, actual: immArrayLen(a.shape) })
+  else {
+    let d0 = immArrayGet(a.shape, 0);
+    if (i < 0 || i >= d0) Err(IndexOutOfBounds { index: intToI64(i), dim: intToI64(d0) })
     else {
-        let d0 = immArrayGet(a.shape, 0);
-        if (i < 0 || i >= d0) Err(IndexOutOfBounds { index: intToI64(i), dim: intToI64(d0) })
-        else {
-            let elemOff = a.offset + intToI64(i) * immArrayGet(a.strides, 0);
-            Ok(withForeignPtr(a.buf, (p) -> scalarReadLe(p, elemOff * intToI64(a.elemSize))))
-        }
+      let elemOff = a.offset + intToI64(i) * immArrayGet(a.strides, 0);
+      Ok(withForeignPtr(a.buf, (p) -> scalarReadLe(p, elemOff * intToI64(a.elemSize))))
     }
+  }
 }
 
 /// Checked 2D element access.
 pub def (Scalar a) => get2(a: NdArray a, r: Int, c: Int): Result a NumErr = {
-    if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
+  if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
+  else {
+    let d0 = immArrayGet(a.shape, 0);
+    let d1 = immArrayGet(a.shape, 1);
+    if (r < 0 || r >= d0) Err(IndexOutOfBounds { index: intToI64(r), dim: intToI64(d0) })
+    else if (c < 0 || c >= d1) Err(IndexOutOfBounds { index: intToI64(c), dim: intToI64(d1) })
     else {
-        let d0 = immArrayGet(a.shape, 0);
-        let d1 = immArrayGet(a.shape, 1);
-        if (r < 0 || r >= d0) Err(IndexOutOfBounds { index: intToI64(r), dim: intToI64(d0) })
-        else if (c < 0 || c >= d1) Err(IndexOutOfBounds { index: intToI64(c), dim: intToI64(d1) })
-        else {
-            let elemOff = a.offset + intToI64(r) * immArrayGet(a.strides, 0) + intToI64(c) * immArrayGet(a.strides, 1);
-            Ok(withForeignPtr(a.buf, (p) -> scalarReadLe(p, elemOff * intToI64(a.elemSize))))
-        }
+      let elemOff = a.offset + intToI64(r) * immArrayGet(a.strides, 0) + intToI64(c) * immArrayGet(a.strides, 1);
+      Ok(withForeignPtr(a.buf, (p) -> scalarReadLe(p, elemOff * intToI64(a.elemSize))))
     }
+  }
 }
 
 /// Checked N-D element access.
 pub def (Scalar a) => getAt(a: NdArray a, idxs: List Int): Result a NumErr = {
-    let r = immArrayLen(a.shape);
-    let ilen = std.control.len(idxs);
-    if (ilen != r) Err(RankMismatch { expected: r, actual: ilen })
-    else {
-        let off = cell a.offset;
-        let cur = cell idxs;
-        let k = cell 0;
-        let bad = cell None;
-        while (@k < r) {
-            match @cur {
-                Cons(idx, rest) -> {
-                    let d = immArrayGet(a.shape, @k);
-                    if (idx < 0 || idx >= d) {
-                        bad <- Some(IndexOutOfBounds { index: intToI64(idx), dim: intToI64(d) });
-                        k <- r
-                    } else {
-                        off <- @off + intToI64(idx) * immArrayGet(a.strides, @k);
-                        cur <- rest;
-                        k <- @k + 1
-                    }
-                },
-                Nil -> k <- r,
-            }
-        };
-        match @bad {
-            Some(e) -> Err(e),
-            None -> Ok(withForeignPtr(a.buf, (p) -> scalarReadLe(p, @off * intToI64(a.elemSize)))),
-        }
+  let r = immArrayLen(a.shape);
+  let ilen = std.control.len(idxs);
+  if (ilen != r) Err(RankMismatch { expected: r, actual: ilen })
+  else {
+    let off = cell a.offset;
+    let cur = cell idxs;
+    let k = cell 0;
+    let bad = cell None;
+    while (@k < r) {
+      match @cur {
+        Cons(idx, rest) -> {
+          let d = immArrayGet(a.shape, @k);
+          if (idx < 0 || idx >= d) {
+            bad <- Some(IndexOutOfBounds { index: intToI64(idx), dim: intToI64(d) });
+            k <- r
+          } else {
+            off <- @off + intToI64(idx) * immArrayGet(a.strides, @k);
+            cur <- rest;
+            k <- @k + 1
+          }
+        },
+        Nil -> k <- r,
+      }
+    };
+    match @bad {
+      Some(e) -> Err(e),
+      None -> Ok(withForeignPtr(a.buf, (p) -> scalarReadLe(p, @off * intToI64(a.elemSize)))),
     }
+  }
 }
 
 /// Materialize all elements in logical row-major order into a `List a`.
 pub def (Scalar a) => toList(a: NdArray a): List a = {
-    let n = a.numel;
-    let es64 = intToI64(a.elemSize);
-    withForeignPtr(a.buf, (p) -> {
-        let acc = cell Nil;
-        let i = cell (n - intToI64(1));
-        while (@i >= intToI64(0)) {
-            let off = logicalToElemOffset(a, @i) * es64;
-            let v: a = scalarReadLe(p, off);
-            acc <- Cons(v, @acc);
-            i <- @i - intToI64(1)
-        };
-        @acc
-    })
+  let n = a.numel;
+  let es64 = intToI64(a.elemSize);
+  withForeignPtr(a.buf, (p) -> {
+    let acc = cell Nil;
+    let i = cell (n - intToI64(1));
+    while (@i >= intToI64(0)) {
+      let off = logicalToElemOffset(a, @i) * es64;
+      let v: a = scalarReadLe(p, off);
+      acc <- Cons(v, @acc);
+      i <- @i - intToI64(1)
+    };
+    @acc
+  })
 }
 
 // ============================================================================
@@ -920,171 +920,171 @@ pub def (Scalar a) => toList(a: NdArray a): List a = {
 
 /// O(1) zero-copy reshape (requires contiguous array and identical element count).
 pub def reshape(a: NdArray a, dims: List Int): Result (NdArray a) NumErr = {
-    if (!a.contiguous) Err(NonContiguous("reshape requires a contiguous array; call contiguous(a) first"))
-    else {
-        let (sh, st, n) = validateShape(dims)?;
-        if (n != a.numel) {
-            Err(ShapeMismatch("reshape: cannot reshape " + formatShape(a.shape) + " to " + formatShape(sh)))
-        } else {
-            Ok(NdArrayRepr {
-                buf: a.buf,
-                offset: a.offset,
-                shape: sh,
-                strides: st,
-                numel: n,
-                elemSize: a.elemSize,
-                contiguous: true,
-            })
-        }
+  if (!a.contiguous) Err(NonContiguous("reshape requires a contiguous array; call contiguous(a) first"))
+  else {
+    let (sh, st, n) = validateShape(dims)?;
+    if (n != a.numel) {
+      Err(ShapeMismatch("reshape: cannot reshape " + formatShape(a.shape) + " to " + formatShape(sh)))
+    } else {
+      Ok(NdArrayRepr {
+        buf: a.buf,
+        offset: a.offset,
+        shape: sh,
+        strides: st,
+        numel: n,
+        elemSize: a.elemSize,
+        contiguous: true,
+      })
     }
+  }
 }
 
 /// O(1) zero-copy 2D transpose (swaps shape & strides without touching memory).
 pub def transpose2d(a: NdArray a): Result (NdArray a) NumErr = {
-    if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
-    else {
-        let shMut = arrayNew(2, 0);
-        arraySet(shMut, 0, immArrayGet(a.shape, 1));
-        arraySet(shMut, 1, immArrayGet(a.shape, 0));
-        let stMut = arrayNew(2, intToI64(0));
-        arraySet(stMut, 0, immArrayGet(a.strides, 1));
-        arraySet(stMut, 1, immArrayGet(a.strides, 0));
-        let sh = arrayFreeze(shMut);
-        let st = arrayFreeze(stMut);
-        Ok(NdArrayRepr {
-            buf: a.buf,
-            offset: a.offset,
-            shape: sh,
-            strides: st,
-            numel: a.numel,
-            elemSize: a.elemSize,
-            contiguous: isRowMajorStrides(sh, st),
-        })
-    }
+  if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
+  else {
+    let shMut = arrayNew(2, 0);
+    arraySet(shMut, 0, immArrayGet(a.shape, 1));
+    arraySet(shMut, 1, immArrayGet(a.shape, 0));
+    let stMut = arrayNew(2, intToI64(0));
+    arraySet(stMut, 0, immArrayGet(a.strides, 1));
+    arraySet(stMut, 1, immArrayGet(a.strides, 0));
+    let sh = arrayFreeze(shMut);
+    let st = arrayFreeze(stMut);
+    Ok(NdArrayRepr {
+      buf: a.buf,
+      offset: a.offset,
+      shape: sh,
+      strides: st,
+      numel: a.numel,
+      elemSize: a.elemSize,
+      contiguous: isRowMajorStrides(sh, st),
+    })
+  }
 }
 
 /// O(1) zero-copy slice `[start, stop)` along `axis` with explicit `step > 0`.
 pub def sliceAxisStep(a: NdArray a, axis: Int, start: Int, stop: Int, step: Int): Result (NdArray a) NumErr = {
-    let r = immArrayLen(a.shape);
-    if (axis < 0 || axis >= r) Err(AxisOutOfBounds { axis: axis, rank: r })
-    else if (step <= 0) Err(InvalidArgument("sliceAxisStep: step must be > 0"))
-    else {
-        let d = immArrayGet(a.shape, axis);
-        if (start < 0 || stop < start || stop > d) {
-            Err(IndexOutOfBounds { index: intToI64(if (start < 0) start else stop), dim: intToI64(d) })
-        } else {
-            let span = stop - start;
-            let newDim = if (span == 0) 0 else 1 + (span - 1) / step;
-            let baseStride = immArrayGet(a.strides, axis);
-            let newAxisStrideOpt =
-                if (newDim <= 1) Some(baseStride)
-                else checkedMulNonNegI64(baseStride, intToI64(step));
-            match newAxisStrideOpt {
-                None -> Err(CapacityOverflow("sliceAxisStep: strided step overflows Int64")),
-                Some(newAxisStride) -> {
-                    let shMut = arrayNew(r, 0);
-                    let stMut = arrayNew(r, intToI64(0));
-                    let k = cell 0;
-                    let total = cell intToI64(1);
-                    while (@k < r) {
-                        let dk = if (@k == axis) newDim else immArrayGet(a.shape, @k);
-                        let sk = if (@k == axis) newAxisStride else immArrayGet(a.strides, @k);
-                        arraySet(shMut, @k, dk);
-                        arraySet(stMut, @k, sk);
-                        total <- @total * intToI64(dk);
-                        k <- @k + 1
-                    };
-                    let sh = arrayFreeze(shMut);
-                    let st = arrayFreeze(stMut);
-                    let newOff = a.offset + intToI64(start) * baseStride;
-                    Ok(NdArrayRepr {
-                        buf: a.buf,
-                        offset: newOff,
-                        shape: sh,
-                        strides: st,
-                        numel: @total,
-                        elemSize: a.elemSize,
-                        contiguous: isRowMajorStrides(sh, st),
-                    })
-                },
-            }
-        }
+  let r = immArrayLen(a.shape);
+  if (axis < 0 || axis >= r) Err(AxisOutOfBounds { axis: axis, rank: r })
+  else if (step <= 0) Err(InvalidArgument("sliceAxisStep: step must be > 0"))
+  else {
+    let d = immArrayGet(a.shape, axis);
+    if (start < 0 || stop < start || stop > d) {
+      Err(IndexOutOfBounds { index: intToI64(if (start < 0) start else stop), dim: intToI64(d) })
+    } else {
+      let span = stop - start;
+      let newDim = if (span == 0) 0 else 1 + (span - 1) / step;
+      let baseStride = immArrayGet(a.strides, axis);
+      let newAxisStrideOpt =
+        if (newDim <= 1) Some(baseStride)
+        else checkedMulNonNegI64(baseStride, intToI64(step));
+      match newAxisStrideOpt {
+        None -> Err(CapacityOverflow("sliceAxisStep: strided step overflows Int64")),
+        Some(newAxisStride) -> {
+          let shMut = arrayNew(r, 0);
+          let stMut = arrayNew(r, intToI64(0));
+          let k = cell 0;
+          let total = cell intToI64(1);
+          while (@k < r) {
+            let dk = if (@k == axis) newDim else immArrayGet(a.shape, @k);
+            let sk = if (@k == axis) newAxisStride else immArrayGet(a.strides, @k);
+            arraySet(shMut, @k, dk);
+            arraySet(stMut, @k, sk);
+            total <- @total * intToI64(dk);
+            k <- @k + 1
+          };
+          let sh = arrayFreeze(shMut);
+          let st = arrayFreeze(stMut);
+          let newOff = a.offset + intToI64(start) * baseStride;
+          Ok(NdArrayRepr {
+            buf: a.buf,
+            offset: newOff,
+            shape: sh,
+            strides: st,
+            numel: @total,
+            elemSize: a.elemSize,
+            contiguous: isRowMajorStrides(sh, st),
+          })
+        },
+      }
     }
+  }
 }
 
 /// O(1) zero-copy slice `[start, stop)` along `axis` (unit step).
 pub def sliceAxis(a: NdArray a, axis: Int, start: Int, stop: Int): Result (NdArray a) NumErr =
-    sliceAxisStep(a, axis, start, stop, 1)
+  sliceAxisStep(a, axis, start, stop, 1)
 
 /// O(1) zero-copy 1D row view of a 2D array.
 pub def row(a: NdArray a, r: Int): Result (NdArray a) NumErr = {
-    if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
+  if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
+  else {
+    let rows = immArrayGet(a.shape, 0);
+    if (r < 0 || r >= rows) Err(IndexOutOfBounds { index: intToI64(r), dim: intToI64(rows) })
     else {
-        let rows = immArrayGet(a.shape, 0);
-        if (r < 0 || r >= rows) Err(IndexOutOfBounds { index: intToI64(r), dim: intToI64(rows) })
-        else {
-            let cols = immArrayGet(a.shape, 1);
-            let shMut = arrayNew(1, cols);
-            let stMut = arrayNew(1, immArrayGet(a.strides, 1));
-            let sh = arrayFreeze(shMut);
-            let st = arrayFreeze(stMut);
-            Ok(NdArrayRepr {
-                buf: a.buf,
-                offset: a.offset + intToI64(r) * immArrayGet(a.strides, 0),
-                shape: sh,
-                strides: st,
-                numel: intToI64(cols),
-                elemSize: a.elemSize,
-                contiguous: isRowMajorStrides(sh, st),
-            })
-        }
+      let cols = immArrayGet(a.shape, 1);
+      let shMut = arrayNew(1, cols);
+      let stMut = arrayNew(1, immArrayGet(a.strides, 1));
+      let sh = arrayFreeze(shMut);
+      let st = arrayFreeze(stMut);
+      Ok(NdArrayRepr {
+        buf: a.buf,
+        offset: a.offset + intToI64(r) * immArrayGet(a.strides, 0),
+        shape: sh,
+        strides: st,
+        numel: intToI64(cols),
+        elemSize: a.elemSize,
+        contiguous: isRowMajorStrides(sh, st),
+      })
     }
+  }
 }
 
 /// O(1) zero-copy 1D column view of a 2D array (strided).
 pub def col(a: NdArray a, c: Int): Result (NdArray a) NumErr = {
-    if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
+  if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
+  else {
+    let cols = immArrayGet(a.shape, 1);
+    if (c < 0 || c >= cols) Err(IndexOutOfBounds { index: intToI64(c), dim: intToI64(cols) })
     else {
-        let cols = immArrayGet(a.shape, 1);
-        if (c < 0 || c >= cols) Err(IndexOutOfBounds { index: intToI64(c), dim: intToI64(cols) })
-        else {
-            let rows = immArrayGet(a.shape, 0);
-            let shMut = arrayNew(1, rows);
-            let stMut = arrayNew(1, immArrayGet(a.strides, 0));
-            let sh = arrayFreeze(shMut);
-            let st = arrayFreeze(stMut);
-            Ok(NdArrayRepr {
-                buf: a.buf,
-                offset: a.offset + intToI64(c) * immArrayGet(a.strides, 1),
-                shape: sh,
-                strides: st,
-                numel: intToI64(rows),
-                elemSize: a.elemSize,
-                contiguous: isRowMajorStrides(sh, st),
-            })
-        }
+      let rows = immArrayGet(a.shape, 0);
+      let shMut = arrayNew(1, rows);
+      let stMut = arrayNew(1, immArrayGet(a.strides, 0));
+      let sh = arrayFreeze(shMut);
+      let st = arrayFreeze(stMut);
+      Ok(NdArrayRepr {
+        buf: a.buf,
+        offset: a.offset + intToI64(c) * immArrayGet(a.strides, 1),
+        shape: sh,
+        strides: st,
+        numel: intToI64(rows),
+        elemSize: a.elemSize,
+        contiguous: isRowMajorStrides(sh, st),
+      })
     }
+  }
 }
 
 /// Extract main diagonal of a 2D matrix as a 1D `NdArray a` (O(1) zero-copy strided view).
 pub def diagView(a: NdArray a): Result (NdArray a) NumErr = {
-    if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
-    else {
-        let rows = immArrayGet(a.shape, 0);
-        let cols = immArrayGet(a.shape, 1);
-        let k = if (rows < cols) rows else cols;
-        let shMut = arrayNew(1, k);
-        let stMut = arrayNew(1, immArrayGet(a.strides, 0) + immArrayGet(a.strides, 1));
-        let sh = arrayFreeze(shMut);
-        let st = arrayFreeze(stMut);
-        Ok(NdArrayRepr {
-            buf: a.buf,
-            offset: a.offset,
-            shape: sh,
-            strides: st,
-            numel: intToI64(k),
-            elemSize: a.elemSize,
-            contiguous: isRowMajorStrides(sh, st),
-        })
-    }
+  if (immArrayLen(a.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(a.shape) })
+  else {
+    let rows = immArrayGet(a.shape, 0);
+    let cols = immArrayGet(a.shape, 1);
+    let k = if (rows < cols) rows else cols;
+    let shMut = arrayNew(1, k);
+    let stMut = arrayNew(1, immArrayGet(a.strides, 0) + immArrayGet(a.strides, 1));
+    let sh = arrayFreeze(shMut);
+    let st = arrayFreeze(stMut);
+    Ok(NdArrayRepr {
+      buf: a.buf,
+      offset: a.offset,
+      shape: sh,
+      strides: st,
+      numel: intToI64(k),
+      elemSize: a.elemSize,
+      contiguous: isRowMajorStrides(sh, st),
+    })
+  }
 }

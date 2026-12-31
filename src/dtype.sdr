@@ -10,102 +10,102 @@
 use sys.ffi
 use std.generic
 use std.math.{
-    exp, log, sqrt, sin, cos, tanh, abs, floor, ceil, pow,
-    expF32, logF32, sqrtF32, sinF32, cosF32, tanhF32, absF32, floorF32, ceilF32, powF32
+  exp, log, sqrt, sin, cos, tanh, abs, floor, ceil, pow,
+  expF32, logF32, sqrtF32, sinF32, cosF32, tanhF32, absF32, floorF32, ceilF32, powF32
 }
 use std.str.{intToStr, i64ToStr}
 
 /// Runtime element type descriptor for `.npy` serialization and diagnostics.
 pub data DType {
-    F64,
-    F32,
-    I64,
-    I32,
-    Bool8,
+  F64,
+  F32,
+  I64,
+  I32,
+  Bool8,
 } : Eq
 
 /// Structured error ADT for all fallible numerical operations.
 pub data NumErr {
-    ShapeMismatch(String),
-    RankMismatch { expected: Int, actual: Int },
-    AxisOutOfBounds { axis: Int, rank: Int },
-    IndexOutOfBounds { index: Int64, dim: Int64 },
-    InvalidShape(String),
-    InvalidArgument(String),
-    CapacityOverflow(String),
-    NonContiguous(String),
-    SingularMatrix(String),
-    NotPositiveDefinite(String),
-    ConvergenceFailed(String),
-    DTypeMismatch { expected: DType, actual: DType },
-    InvalidNpy(String),
-    IoError(String),
+  ShapeMismatch(String),
+  RankMismatch { expected: Int, actual: Int },
+  AxisOutOfBounds { axis: Int, rank: Int },
+  IndexOutOfBounds { index: Int64, dim: Int64 },
+  InvalidShape(String),
+  InvalidArgument(String),
+  CapacityOverflow(String),
+  NonContiguous(String),
+  SingularMatrix(String),
+  NotPositiveDefinite(String),
+  ConvergenceFailed(String),
+  DTypeMismatch { expected: DType, actual: DType },
+  InvalidNpy(String),
+  IoError(String),
 } : Eq
 
 /// Degrees-of-freedom convention for variance and standard deviation.
 pub data Dof {
-    /// Population denominator `N` (`ddof = 0`).
-    Pop,
-    /// Sample (Bessel-corrected) denominator `N - 1` (`ddof = 1`).
-    Sample,
+  /// Population denominator `N` (`ddof = 0`).
+  Pop,
+  /// Sample (Bessel-corrected) denominator `N - 1` (`ddof = 1`).
+  Sample,
 } : Eq
 
 /// Sort direction.
 pub data Order {
-    Asc,
-    Desc,
+  Asc,
+  Desc,
 } : Eq
 
 /// Tie-breaking policy for ordinal/percentile ranking.
 pub data TieMethod {
-    /// Average rank among equal values (standard Spearman tie handling).
-    TieAvg,
-    /// Minimum rank among equal values (competition ranking).
-    TieMin,
-    /// Rank in order of first appearance.
-    TieFirst,
+  /// Average rank among equal values (standard Spearman tie handling).
+  TieAvg,
+  /// Minimum rank among equal values (competition ranking).
+  TieMin,
+  /// Rank in order of first appearance.
+  TieFirst,
 } : Eq
 
 /// Format a `DType` as its canonical little-endian NumPy `.npy` descriptor string.
 pub def dtypeDescr(dt: DType): String = match dt {
-    F64 -> "<f8",
-    F32 -> "<f4",
-    I64 -> "<i8",
-    I32 -> "<i4",
-    Bool8 -> "|b1",
+  F64 -> "<f8",
+  F32 -> "<f4",
+  I64 -> "<i8",
+  I32 -> "<i4",
+  Bool8 -> "|b1",
 }
 
 /// Byte width of a `DType`.
 pub verified def dtypeBytes(dt: DType): Int
-    ensures r -> r == 1 || r == 4 || r == 8
+  ensures r -> r == 1 || r == 4 || r == 8
 = match dt {
-    F64 -> 8,
-    F32 -> 4,
-    I64 -> 8,
-    I32 -> 4,
-    Bool8 -> 1,
+  F64 -> 8,
+  F32 -> 4,
+  I64 -> 8,
+  I32 -> 4,
+  Bool8 -> 1,
 }
 
 /// Format a `NumErr` into a human-readable diagnostic message.
 pub def formatErr(e: NumErr): String = match e {
-    ShapeMismatch(msg) -> "ShapeMismatch: " + msg,
-    RankMismatch { expected, actual } ->
-        "RankMismatch: expected rank " + intToStr(expected) + ", got " + intToStr(actual),
-    AxisOutOfBounds { axis, rank } ->
-        "AxisOutOfBounds: axis " + intToStr(axis) + " for rank " + intToStr(rank),
-    IndexOutOfBounds { index, dim } ->
-        "IndexOutOfBounds: index " + i64ToStr(index) + " for dim " + i64ToStr(dim),
-    InvalidShape(msg) -> "InvalidShape: " + msg,
-    InvalidArgument(msg) -> "InvalidArgument: " + msg,
-    CapacityOverflow(msg) -> "CapacityOverflow: " + msg,
-    NonContiguous(msg) -> "NonContiguous: " + msg,
-    SingularMatrix(msg) -> "SingularMatrix: " + msg,
-    NotPositiveDefinite(msg) -> "NotPositiveDefinite: " + msg,
-    ConvergenceFailed(msg) -> "ConvergenceFailed: " + msg,
-    DTypeMismatch { expected, actual } ->
-        "DTypeMismatch: expected " + dtypeDescr(expected) + ", got " + dtypeDescr(actual),
-    InvalidNpy(msg) -> "InvalidNpy: " + msg,
-    IoError(msg) -> "IoError: " + msg,
+  ShapeMismatch(msg) -> "ShapeMismatch: " + msg,
+  RankMismatch { expected, actual } ->
+    "RankMismatch: expected rank " + intToStr(expected) + ", got " + intToStr(actual),
+  AxisOutOfBounds { axis, rank } ->
+    "AxisOutOfBounds: axis " + intToStr(axis) + " for rank " + intToStr(rank),
+  IndexOutOfBounds { index, dim } ->
+    "IndexOutOfBounds: index " + i64ToStr(index) + " for dim " + i64ToStr(dim),
+  InvalidShape(msg) -> "InvalidShape: " + msg,
+  InvalidArgument(msg) -> "InvalidArgument: " + msg,
+  CapacityOverflow(msg) -> "CapacityOverflow: " + msg,
+  NonContiguous(msg) -> "NonContiguous: " + msg,
+  SingularMatrix(msg) -> "SingularMatrix: " + msg,
+  NotPositiveDefinite(msg) -> "NotPositiveDefinite: " + msg,
+  ConvergenceFailed(msg) -> "ConvergenceFailed: " + msg,
+  DTypeMismatch { expected, actual } ->
+    "DTypeMismatch: expected " + dtypeDescr(expected) + ", got " + dtypeDescr(actual),
+  InvalidNpy(msg) -> "InvalidNpy: " + msg,
+  IoError(msg) -> "IoError: " + msg,
 }
 
 // ============================================================================
@@ -136,8 +136,8 @@ pub def isFinite32(x: Float32): Bool = (x == x) && (x - x == floatToF32(0.0))
 
 /// Maximum signed 64-bit integer (`2^63 - 1`).
 pub def i64MaxVal(): Int64 = {
-    let half = intToI64(1) << 62;
-    (half - intToI64(1)) + half
+  let half = intToI64(1) << 62;
+  (half - intToI64(1)) + half
 }
 
 /// Maximum signed 32-bit integer (`2^31 - 1`).
@@ -145,16 +145,16 @@ pub def i32MaxVal(): Int = 2147483647
 
 /// Checked non-negative `Int64` multiplication.
 pub def checkedMulNonNegI64(a: Int64, b: Int64): Option Int64 =
-    if (a < intToI64(0) || b < intToI64(0)) None
-    else if (a == intToI64(0) || b == intToI64(0)) Some(intToI64(0))
-    else if (a > i64MaxVal() / b) None
-    else Some(a * b)
+  if (a < intToI64(0) || b < intToI64(0)) None
+  else if (a == intToI64(0) || b == intToI64(0)) Some(intToI64(0))
+  else if (a > i64MaxVal() / b) None
+  else Some(a * b)
 
 /// Checked non-negative `Int64` addition.
 pub def checkedAddNonNegI64(a: Int64, b: Int64): Option Int64 =
-    if (a < intToI64(0) || b < intToI64(0)) None
-    else if (a > i64MaxVal() - b) None
-    else Some(a + b)
+  if (a < intToI64(0) || b < intToI64(0)) None
+  else if (a > i64MaxVal() - b) None
+  else Some(a + b)
 
 // ============================================================================
 // Open Concept Hierarchy: `Scalar`, `NpyCodec`, `Real`
@@ -165,160 +165,160 @@ pub def checkedAddNonNegI64(a: Int64, b: Int64): Option Int64 =
 /// Decoupled from `.npy` encoding (`NpyCodec`) and transcendental math (`Real`)
 /// so downstream types can implement storage without artificial constraints.
 pub concept Scalar a {
-    def scalarBytes(x: a): Int
-    def scalarZero(): a
-    def scalarOne(): a
-    def scalarReadLe(p: local Ptr, byteOff: Int64): a
-    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: a): Void
-    def scalarToFloat64(x: a): Float
-    def scalarToFloat32(x: a): Float32 = floatToF32(scalarToFloat64(x))
+  def scalarBytes(x: a): Int
+  def scalarZero(): a
+  def scalarOne(): a
+  def scalarReadLe(p: local Ptr, byteOff: Int64): a
+  def scalarWriteLe(p: local Ptr, byteOff: Int64, v: a): Void
+  def scalarToFloat64(x: a): Float
+  def scalarToFloat32(x: a): Float32 = floatToF32(scalarToFloat64(x))
 }
 
 /// Element types with a canonical NumPy `.npy` binary representation.
 pub concept (Scalar a) => NpyCodec a {
-    def npyDType: a -> DType
+  def npyDType: a -> DType
 }
 
 /// Real floating-point element types (`Float` / f64 and `Float32` / f32).
 pub concept (Scalar a) => Real a {
-    def realNan: () -> a
-    def realIsNan: a -> Bool
-    def realIsFinite: a -> Bool
-    def realFromFloat64: Float -> a
-    def realNeg: a -> a
-    def realAbs: a -> a
-    def realSqrt: a -> a
-    def realExp: a -> a
-    def realLog: a -> a
-    def realSin: a -> a
-    def realCos: a -> a
-    def realTanh: a -> a
-    def realFloor: a -> a
-    def realCeil: a -> a
-    def realPow: (a, a) -> a
-    def realMin: (a, a) -> a
-    def realMax: (a, a) -> a
+  def realNan: () -> a
+  def realIsNan: a -> Bool
+  def realIsFinite: a -> Bool
+  def realFromFloat64: Float -> a
+  def realNeg: a -> a
+  def realAbs: a -> a
+  def realSqrt: a -> a
+  def realExp: a -> a
+  def realLog: a -> a
+  def realSin: a -> a
+  def realCos: a -> a
+  def realTanh: a -> a
+  def realFloor: a -> a
+  def realCeil: a -> a
+  def realPow: (a, a) -> a
+  def realMin: (a, a) -> a
+  def realMax: (a, a) -> a
 }
 
 instance Scalar Float {
-    def scalarBytes(_x: Float): Int = 8
-    def scalarZero(): Float = 0.0
-    def scalarOne(): Float = 1.0
-    def scalarReadLe(p: local Ptr, byteOff: Int64): Float = sys.ffi.readF64Le(p, byteOff)
-    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Float): Void = sys.ffi.writeF64Le(p, byteOff, v)
-    def scalarToFloat64(x: Float): Float = x
+  def scalarBytes(_x: Float): Int = 8
+  def scalarZero(): Float = 0.0
+  def scalarOne(): Float = 1.0
+  def scalarReadLe(p: local Ptr, byteOff: Int64): Float = sys.ffi.readF64Le(p, byteOff)
+  def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Float): Void = sys.ffi.writeF64Le(p, byteOff, v)
+  def scalarToFloat64(x: Float): Float = x
 }
 
 instance Scalar Float32 {
-    def scalarBytes(_x: Float32): Int = 4
-    def scalarZero(): Float32 = floatToF32(0.0)
-    def scalarOne(): Float32 = floatToF32(1.0)
-    def scalarReadLe(p: local Ptr, byteOff: Int64): Float32 = sys.ffi.readF32Le(p, byteOff)
-    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Float32): Void = sys.ffi.writeF32Le(p, byteOff, v)
-    def scalarToFloat64(x: Float32): Float = f32ToFloat(x)
-    def scalarToFloat32(x: Float32): Float32 = x
+  def scalarBytes(_x: Float32): Int = 4
+  def scalarZero(): Float32 = floatToF32(0.0)
+  def scalarOne(): Float32 = floatToF32(1.0)
+  def scalarReadLe(p: local Ptr, byteOff: Int64): Float32 = sys.ffi.readF32Le(p, byteOff)
+  def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Float32): Void = sys.ffi.writeF32Le(p, byteOff, v)
+  def scalarToFloat64(x: Float32): Float = f32ToFloat(x)
+  def scalarToFloat32(x: Float32): Float32 = x
 }
 
 instance Scalar Int64 {
-    def scalarBytes(_x: Int64): Int = 8
-    def scalarZero(): Int64 = intToI64(0)
-    def scalarOne(): Int64 = intToI64(1)
-    def scalarReadLe(p: local Ptr, byteOff: Int64): Int64 = sys.ffi.readI64Le(p, byteOff)
-    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Int64): Void = sys.ffi.writeI64Le(p, byteOff, v)
-    def scalarToFloat64(x: Int64): Float = i64ToFloat(x)
-    def scalarToFloat32(x: Int64): Float32 = intToF32(x)
+  def scalarBytes(_x: Int64): Int = 8
+  def scalarZero(): Int64 = intToI64(0)
+  def scalarOne(): Int64 = intToI64(1)
+  def scalarReadLe(p: local Ptr, byteOff: Int64): Int64 = sys.ffi.readI64Le(p, byteOff)
+  def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Int64): Void = sys.ffi.writeI64Le(p, byteOff, v)
+  def scalarToFloat64(x: Int64): Float = i64ToFloat(x)
+  def scalarToFloat32(x: Int64): Float32 = intToF32(x)
 }
 
 instance Scalar Int32 {
-    def scalarBytes(_x: Int32): Int = 4
-    def scalarZero(): Int32 = 0i32
-    def scalarOne(): Int32 = 1i32
-    def scalarReadLe(p: local Ptr, byteOff: Int64): Int32 =
-        intToI32(sys.ffi.readI32Le(sys.ffi.offset(p, byteOff), 0))
-    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Int32): Void =
-        sys.ffi.writeI32Le(sys.ffi.offset(p, byteOff), 0, i32ToInt(v))
-    def scalarToFloat64(x: Int32): Float = intToFloat(i32ToInt(x))
-    def scalarToFloat32(x: Int32): Float32 = intToF32(i32ToInt(x))
+  def scalarBytes(_x: Int32): Int = 4
+  def scalarZero(): Int32 = 0i32
+  def scalarOne(): Int32 = 1i32
+  def scalarReadLe(p: local Ptr, byteOff: Int64): Int32 =
+    intToI32(sys.ffi.readI32Le(sys.ffi.offset(p, byteOff), 0))
+  def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Int32): Void =
+    sys.ffi.writeI32Le(sys.ffi.offset(p, byteOff), 0, i32ToInt(v))
+  def scalarToFloat64(x: Int32): Float = intToFloat(i32ToInt(x))
+  def scalarToFloat32(x: Int32): Float32 = intToF32(i32ToInt(x))
 }
 
 instance Scalar Bool {
-    def scalarBytes(_x: Bool): Int = 1
-    def scalarZero(): Bool = false
-    def scalarOne(): Bool = true
-    def scalarReadLe(p: local Ptr, byteOff: Int64): Bool =
-        sys.ffi.byteAt(sys.ffi.offset(p, byteOff), 0) != 0
-    def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Bool): Void =
-        sys.ffi.setByte(sys.ffi.offset(p, byteOff), 0, if (v) 1 else 0)
-    def scalarToFloat64(x: Bool): Float = if (x) 1.0 else 0.0
-    def scalarToFloat32(x: Bool): Float32 = if (x) floatToF32(1.0) else floatToF32(0.0)
+  def scalarBytes(_x: Bool): Int = 1
+  def scalarZero(): Bool = false
+  def scalarOne(): Bool = true
+  def scalarReadLe(p: local Ptr, byteOff: Int64): Bool =
+    sys.ffi.byteAt(sys.ffi.offset(p, byteOff), 0) != 0
+  def scalarWriteLe(p: local Ptr, byteOff: Int64, v: Bool): Void =
+    sys.ffi.setByte(sys.ffi.offset(p, byteOff), 0, if (v) 1 else 0)
+  def scalarToFloat64(x: Bool): Float = if (x) 1.0 else 0.0
+  def scalarToFloat32(x: Bool): Float32 = if (x) floatToF32(1.0) else floatToF32(0.0)
 }
 
 instance NpyCodec Float {
-    def npyDType(_x: Float): DType = F64
+  def npyDType(_x: Float): DType = F64
 }
 
 instance NpyCodec Float32 {
-    def npyDType(_x: Float32): DType = F32
+  def npyDType(_x: Float32): DType = F32
 }
 
 instance NpyCodec Int64 {
-    def npyDType(_x: Int64): DType = I64
+  def npyDType(_x: Int64): DType = I64
 }
 
 instance NpyCodec Int32 {
-    def npyDType(_x: Int32): DType = I32
+  def npyDType(_x: Int32): DType = I32
 }
 
 instance NpyCodec Bool {
-    def npyDType(_x: Bool): DType = Bool8
+  def npyDType(_x: Bool): DType = Bool8
 }
 
 instance Real Float {
-    def realNan(): Float = nan64()
-    def realIsNan(x: Float): Bool = isNan64(x)
-    def realIsFinite(x: Float): Bool = isFinite64(x)
-    def realFromFloat64(x: Float): Float = x
-    // Multiply by -1.0 to preserve IEEE-754 signed zero (-0.0)
-    def realNeg(a: Float): Float = -1.0 * a
-    def realAbs(a: Float): Float = abs(a)
-    def realSqrt(a: Float): Float = sqrt(a)
-    def realExp(a: Float): Float = exp(a)
-    def realLog(a: Float): Float = log(a)
-    def realSin(a: Float): Float = sin(a)
-    def realCos(a: Float): Float = cos(a)
-    def realTanh(a: Float): Float = tanh(a)
-    def realFloor(a: Float): Float = floor(a)
-    def realCeil(a: Float): Float = ceil(a)
-    def realPow(a: Float, b: Float): Float = pow(a, b)
-    // Consistent NaN-propagating min/max (order-independent)
-    def realMin(a: Float, b: Float): Float =
-        if (isNan64(a) || isNan64(b)) nan64()
-        else if (a < b) a else b
-    def realMax(a: Float, b: Float): Float =
-        if (isNan64(a) || isNan64(b)) nan64()
-        else if (a > b) a else b
+  def realNan(): Float = nan64()
+  def realIsNan(x: Float): Bool = isNan64(x)
+  def realIsFinite(x: Float): Bool = isFinite64(x)
+  def realFromFloat64(x: Float): Float = x
+  // Multiply by -1.0 to preserve IEEE-754 signed zero (-0.0)
+  def realNeg(a: Float): Float = -1.0 * a
+  def realAbs(a: Float): Float = abs(a)
+  def realSqrt(a: Float): Float = sqrt(a)
+  def realExp(a: Float): Float = exp(a)
+  def realLog(a: Float): Float = log(a)
+  def realSin(a: Float): Float = sin(a)
+  def realCos(a: Float): Float = cos(a)
+  def realTanh(a: Float): Float = tanh(a)
+  def realFloor(a: Float): Float = floor(a)
+  def realCeil(a: Float): Float = ceil(a)
+  def realPow(a: Float, b: Float): Float = pow(a, b)
+  // Consistent NaN-propagating min/max (order-independent)
+  def realMin(a: Float, b: Float): Float =
+    if (isNan64(a) || isNan64(b)) nan64()
+    else if (a < b) a else b
+  def realMax(a: Float, b: Float): Float =
+    if (isNan64(a) || isNan64(b)) nan64()
+    else if (a > b) a else b
 }
 
 instance Real Float32 {
-    def realNan(): Float32 = nan32()
-    def realIsNan(x: Float32): Bool = isNan32(x)
-    def realIsFinite(x: Float32): Bool = isFinite32(x)
-    def realFromFloat64(x: Float): Float32 = floatToF32(x)
-    def realNeg(a: Float32): Float32 = floatToF32(-1.0) * a
-    def realAbs(a: Float32): Float32 = absF32(a)
-    def realSqrt(a: Float32): Float32 = sqrtF32(a)
-    def realExp(a: Float32): Float32 = expF32(a)
-    def realLog(a: Float32): Float32 = logF32(a)
-    def realSin(a: Float32): Float32 = sinF32(a)
-    def realCos(a: Float32): Float32 = cosF32(a)
-    def realTanh(a: Float32): Float32 = tanhF32(a)
-    def realFloor(a: Float32): Float32 = floorF32(a)
-    def realCeil(a: Float32): Float32 = ceilF32(a)
-    def realPow(a: Float32, b: Float32): Float32 = powF32(a, b)
-    def realMin(a: Float32, b: Float32): Float32 =
-        if (isNan32(a) || isNan32(b)) nan32()
-        else if (a < b) a else b
-    def realMax(a: Float32, b: Float32): Float32 =
-        if (isNan32(a) || isNan32(b)) nan32()
-        else if (a > b) a else b
+  def realNan(): Float32 = nan32()
+  def realIsNan(x: Float32): Bool = isNan32(x)
+  def realIsFinite(x: Float32): Bool = isFinite32(x)
+  def realFromFloat64(x: Float): Float32 = floatToF32(x)
+  def realNeg(a: Float32): Float32 = floatToF32(-1.0) * a
+  def realAbs(a: Float32): Float32 = absF32(a)
+  def realSqrt(a: Float32): Float32 = sqrtF32(a)
+  def realExp(a: Float32): Float32 = expF32(a)
+  def realLog(a: Float32): Float32 = logF32(a)
+  def realSin(a: Float32): Float32 = sinF32(a)
+  def realCos(a: Float32): Float32 = cosF32(a)
+  def realTanh(a: Float32): Float32 = tanhF32(a)
+  def realFloor(a: Float32): Float32 = floorF32(a)
+  def realCeil(a: Float32): Float32 = ceilF32(a)
+  def realPow(a: Float32, b: Float32): Float32 = powF32(a, b)
+  def realMin(a: Float32, b: Float32): Float32 =
+    if (isNan32(a) || isNan32(b)) nan32()
+    else if (a < b) a else b
+  def realMax(a: Float32, b: Float32): Float32 =
+    if (isNan32(a) || isNan32(b)) nan32()
+    else if (a > b) a else b
 }

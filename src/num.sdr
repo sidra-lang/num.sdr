@@ -5,75 +5,75 @@
 // preserves strict value immutability and bounds guarantees.
 
 pub use num.dtype.{
-    DType, F64, F32, I64, I32, Bool8,
-    NumErr, ShapeMismatch, RankMismatch, AxisOutOfBounds, IndexOutOfBounds,
-    InvalidShape, InvalidArgument, CapacityOverflow, NonContiguous,
-    SingularMatrix, NotPositiveDefinite, ConvergenceFailed, DTypeMismatch,
-    InvalidNpy, IoError,
-    Dof, Pop, Sample, Order, Asc, Desc, TieMethod, TieAvg, TieMin, TieFirst,
-    dtypeDescr, dtypeBytes, formatErr,
-    nan64, nan32, isNan64, isFinite64, isNan32, isFinite32,
-    Scalar, NpyCodec, Real
+  DType, F64, F32, I64, I32, Bool8,
+  NumErr, ShapeMismatch, RankMismatch, AxisOutOfBounds, IndexOutOfBounds,
+  InvalidShape, InvalidArgument, CapacityOverflow, NonContiguous,
+  SingularMatrix, NotPositiveDefinite, ConvergenceFailed, DTypeMismatch,
+  InvalidNpy, IoError,
+  Dof, Pop, Sample, Order, Asc, Desc, TieMethod, TieAvg, TieMin, TieFirst,
+  dtypeDescr, dtypeBytes, formatErr,
+  nan64, nan32, isNan64, isFinite64, isNan32, isFinite32,
+  Scalar, NpyCodec, Real
 }
 
 pub use num.array.{
-    NdArray, MutNdArray,
-    ndim, size, len, lenChecked, dim, shapeList, isContiguous, formatShape,
-    withContiguousPtr, withMutPtr,
-    mutFull, mutZeros, mutUninit, mutGetFlat, mutSetFlat, mutSet2d,
-    freeze, thaw, contiguous,
-    full, zeros, ones, fullNan, fromList, fromMutArray, toMutArray, vec, mat, arange, linspace, eye, fromFn2d,
-    toFloat64, toFloat32, f32ToFloat64,
-    get1, get2, getAt, toList,
-    reshape, transpose2d, sliceAxis, sliceAxisStep, row, col, diagView
+  NdArray, MutNdArray,
+  ndim, size, len, lenChecked, dim, shapeList, isContiguous, formatShape,
+  withContiguousPtr, withMutPtr,
+  mutFull, mutZeros, mutUninit, mutGetFlat, mutSetFlat, mutSet2d,
+  freeze, thaw, contiguous,
+  full, zeros, ones, fullNan, fromList, fromMutArray, toMutArray, vec, mat, arange, linspace, eye, fromFn2d,
+  toFloat64, toFloat32, f32ToFloat64,
+  get1, get2, getAt, toList,
+  reshape, transpose2d, sliceAxis, sliceAxisStep, row, col, diagView
 }
 
 pub use num.ops.{
-    add, sub, mul, div, elemMin, elemMax,
-    mapElem, addScalar, subScalar, scale, divScalar, powScalar,
-    neg, absArr, sqrtArr, expArr, logArr, sinArr, cosArr, tanhArr, floorArr, ceilArr, square, clip,
-    addRow, subRow, mulRow, divRow, addCol, subCol, mulCol, divCol,
-    gtScalar, ltScalar, whereMask,
-    sum, sumInt64, mean, variance, std, minVal, maxVal, dot, sumAxis2d, meanAxis2d
+  add, sub, mul, div, elemMin, elemMax,
+  mapElem, addScalar, subScalar, scale, divScalar, powScalar,
+  neg, absArr, sqrtArr, expArr, logArr, sinArr, cosArr, tanhArr, floorArr, ceilArr, square, clip,
+  addRow, subRow, mulRow, divRow, addCol, subCol, mulCol, divCol,
+  gtScalar, ltScalar, whereMask,
+  sum, sumInt64, mean, variance, std, minVal, maxVal, dot, sumAxis2d, meanAxis2d
 }
 
 pub use num.linalg.{
-    BlasFloat, Cholesky, Eigh, Svd, Lstsq, OlsResid,
-    matmul, matvec, gramMatrix, syrk, syrkUpdate, syrkInto, blasDot,
-    dsyrkRaw, ssyrkRaw, dgemmRaw, sgemmRaw,
-    mirrorUpperToLowerF64, mirrorLowerToUpperF64,
-    solve, solveSpd, solveSpdMany, cholesky, choleskySolve, choleskySolveMany, choleskySolveRows,
-    dpotrfRaw, dpotrsRaw,
-    eigh, svd, lstsq, olsResid, psdFactor, ridge, det, inv
+  BlasFloat, Cholesky, Eigh, Svd, Lstsq, OlsResid,
+  matmul, matvec, gramMatrix, syrk, syrkUpdate, syrkInto, blasDot,
+  dsyrkRaw, ssyrkRaw, dgemmRaw, sgemmRaw,
+  mirrorUpperToLowerF64, mirrorLowerToUpperF64,
+  solve, solveSpd, solveSpdMany, cholesky, choleskySolve, choleskySolveMany, choleskySolveRows,
+  dpotrfRaw, dpotrsRaw,
+  eigh, svd, lstsq, olsResid, psdFactor, ridge, det, inv
 }
 
 pub use num.stats.{
-    nanCount, nanSum, nanMean, nanVar, nanStd, nanMin, nanMax,
-    sort, argsort, quantile, median,
-    rank, pctRank, corr, rankCorr, covMatrix, corrMatrix,
-    demeanRows, zscoreRows, pctRankRows,
-    shift1d, rollingMean1d, rollingStd1d, ewmMean1d, rollingCorr1d, rollingRank1d,
-    shift2d, pctChange2d, rollingMean2d, rollingStd2d, ewmMean2d
+  nanCount, nanSum, nanMean, nanVar, nanStd, nanMin, nanMax,
+  sort, argsort, quantile, median,
+  rank, pctRank, corr, rankCorr, covMatrix, corrMatrix,
+  demeanRows, zscoreRows, pctRankRows,
+  shift1d, rollingMean1d, rollingStd1d, ewmMean1d, rollingCorr1d, rollingRank1d,
+  shift2d, pctChange2d, rollingMean2d, rollingStd2d, ewmMean2d
 }
 
 pub use num.npy.{
-    NpyHeader, NpzArchive,
-    inspectNpy, loadNpy, saveNpy,
-    npyReadToF64Ptr, npyReadToF32Ptr,
-    npyCopy2dToF64Ptr, npyCopy2dToF32Ptr, npyCopyToF64Ptr, npyCopyToF32Ptr,
-    openNpz, closeNpz, withNpz, npzNames, npzHas, npzInspect, npzLoad,
-    npzLoadAsF64, npzLoadAsF32, npzReadToF64Ptr, npzReadToF32Ptr,
-    listNpz, inspectNpz, loadNpz
+  NpyHeader, NpzArchive,
+  inspectNpy, loadNpy, saveNpy,
+  npyReadToF64Ptr, npyReadToF32Ptr,
+  npyCopy2dToF64Ptr, npyCopy2dToF32Ptr, npyCopyToF64Ptr, npyCopyToF32Ptr,
+  openNpz, closeNpz, withNpz, npzNames, npzHas, npzInspect, npzLoad,
+  npzLoadAsF64, npzLoadAsF32, npzReadToF64Ptr, npzReadToF32Ptr,
+  listNpz, inspectNpz, loadNpz
 }
 
 pub use num.simd.{
-    f32ToF64Ptr, f32ToF64Scoped, f64ToF32Ptr, f64ToF32Scoped,
-    unpackI8ToF32Ptr, unpackI8ToF32SentinelPtr,
-    unpackI8ToF64Ptr, unpackI8ToF64SentinelPtr,
-    packF32ToI8Ptr,
-    fillF32Ptr, fillF64Ptr, scaleF32Ptr, affineF32Ptr,
-    axpyF32Ptr, dotF32Ptr, sumF32Ptr, clampF32Ptr,
-    axpyF64Ptr, dotF64Ptr
+  f32ToF64Ptr, f32ToF64Scoped, f64ToF32Ptr, f64ToF32Scoped,
+  unpackI8ToF32Ptr, unpackI8ToF32SentinelPtr,
+  unpackI8ToF64Ptr, unpackI8ToF64SentinelPtr,
+  packF32ToI8Ptr,
+  fillF32Ptr, fillF64Ptr, scaleF32Ptr, affineF32Ptr,
+  axpyF32Ptr, dotF32Ptr, sumF32Ptr, clampF32Ptr,
+  axpyF64Ptr, dotF64Ptr
 }
 
 /// Pipe operator for clean left-to-right numerical pipelines.

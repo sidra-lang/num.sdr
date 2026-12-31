@@ -10,15 +10,15 @@
 use sys.ffi
 use std.math.{sqrt}
 use num.dtype.{
-    NumErr, ShapeMismatch, RankMismatch, AxisOutOfBounds, Dof, Pop, Sample,
-    Scalar, scalarBytes, scalarZero, scalarReadLe, scalarWriteLe, scalarToFloat64,
-    Real, realNan, realIsNan,
-    realNeg, realAbs, realSqrt, realExp, realLog, realSin, realCos,
-    realTanh, realFloor, realCeil, realPow, realMin, realMax
+  NumErr, ShapeMismatch, RankMismatch, AxisOutOfBounds, Dof, Pop, Sample,
+  Scalar, scalarBytes, scalarZero, scalarReadLe, scalarWriteLe, scalarToFloat64,
+  Real, realNan, realIsNan,
+  realNeg, realAbs, realSqrt, realExp, realLog, realSin, realCos,
+  realTanh, realFloor, realCeil, realPow, realMin, realMax
 }
 use num.array.{
-    NdArray, MutNdArray, shapesEqual, formatShape,
-    logicalToElemOffset, unsafeFreeze, mutUninit, mutUninitShape
+  NdArray, MutNdArray, shapesEqual, formatShape,
+  logicalToElemOffset, unsafeFreeze, mutUninit, mutUninitShape
 }
 
 // ============================================================================
@@ -26,66 +26,66 @@ use num.array.{
 // ============================================================================
 
 def (Scalar a) => binopImpl(a: NdArray a, b: NdArray a, f: (a, a) -> a): Result (NdArray a) NumErr = {
-    if (!shapesEqual(a.shape, b.shape)) {
-        Err(ShapeMismatch("binary op: " + formatShape(a.shape) + " vs " + formatShape(b.shape)))
-    } else {
-        let out: MutNdArray a = mutUninitShape(a.shape)?;
-        let n = out.numel;
-        let es64 = intToI64(a.elemSize);
-        if (n > intToI64(0)) {
-            withForeignPtr(out.buf, (pd) ->
-                withForeignPtr(a.buf, (pa) ->
-                    withForeignPtr(b.buf, (pb) -> {
-                        if (a.contiguous && b.contiguous) {
-                            let offA = a.offset;
-                            let offB = b.offset;
-                            let i = cell intToI64(0);
-                            while (@i < n) {
-                                let va: a = scalarReadLe(pa, (offA + @i) * es64);
-                                let vb: a = scalarReadLe(pb, (offB + @i) * es64);
-                                scalarWriteLe(pd, @i * es64, f(va, vb));
-                                i <- @i + intToI64(1)
-                            }
-                        } else {
-                            let i = cell intToI64(0);
-                            while (@i < n) {
-                                let va: a = scalarReadLe(pa, logicalToElemOffset(a, @i) * es64);
-                                let vb: a = scalarReadLe(pb, logicalToElemOffset(b, @i) * es64);
-                                scalarWriteLe(pd, @i * es64, f(va, vb));
-                                i <- @i + intToI64(1)
-                            }
-                        }
-                    })
-                )
-            )
-        } else ();
-        Ok(unsafeFreeze(out))
-    }
+  if (!shapesEqual(a.shape, b.shape)) {
+    Err(ShapeMismatch("binary op: " + formatShape(a.shape) + " vs " + formatShape(b.shape)))
+  } else {
+    let out: MutNdArray a = mutUninitShape(a.shape)?;
+    let n = out.numel;
+    let es64 = intToI64(a.elemSize);
+    if (n > intToI64(0)) {
+      withForeignPtr(out.buf, (pd) ->
+        withForeignPtr(a.buf, (pa) ->
+          withForeignPtr(b.buf, (pb) -> {
+            if (a.contiguous && b.contiguous) {
+              let offA = a.offset;
+              let offB = b.offset;
+              let i = cell intToI64(0);
+              while (@i < n) {
+                let va: a = scalarReadLe(pa, (offA + @i) * es64);
+                let vb: a = scalarReadLe(pb, (offB + @i) * es64);
+                scalarWriteLe(pd, @i * es64, f(va, vb));
+                i <- @i + intToI64(1)
+              }
+            } else {
+              let i = cell intToI64(0);
+              while (@i < n) {
+                let va: a = scalarReadLe(pa, logicalToElemOffset(a, @i) * es64);
+                let vb: a = scalarReadLe(pb, logicalToElemOffset(b, @i) * es64);
+                scalarWriteLe(pd, @i * es64, f(va, vb));
+                i <- @i + intToI64(1)
+              }
+            }
+          })
+        )
+      )
+    } else ();
+    Ok(unsafeFreeze(out))
+  }
 }
 
 /// Elementwise addition (exact shape match; works for `Float`, `Float32`, `Int`, `Int64`).
 pub def (Scalar a, Add a a a) => add(a: NdArray a, b: NdArray a): Result (NdArray a) NumErr =
-    binopImpl(a, b, (x, y) -> x + y)
+  binopImpl(a, b, (x, y) -> x + y)
 
 /// Elementwise subtraction (exact shape match).
 pub def (Scalar a, Sub a a a) => sub(a: NdArray a, b: NdArray a): Result (NdArray a) NumErr =
-    binopImpl(a, b, (x, y) -> x - y)
+  binopImpl(a, b, (x, y) -> x - y)
 
 /// Elementwise multiplication (exact shape match).
 pub def (Scalar a, Mul a a a) => mul(a: NdArray a, b: NdArray a): Result (NdArray a) NumErr =
-    binopImpl(a, b, (x, y) -> x * y)
+  binopImpl(a, b, (x, y) -> x * y)
 
 /// Elementwise division (exact shape match).
 pub def (Scalar a, Div a a a) => div(a: NdArray a, b: NdArray a): Result (NdArray a) NumErr =
-    binopImpl(a, b, (x, y) -> x / y)
+  binopImpl(a, b, (x, y) -> x / y)
 
 /// Elementwise NaN-propagating minimum (exact shape match).
 pub def (Real a) => elemMin(a: NdArray a, b: NdArray a): Result (NdArray a) NumErr =
-    binopImpl(a, b, (x, y) -> realMin(x, y))
+  binopImpl(a, b, (x, y) -> realMin(x, y))
 
 /// Elementwise NaN-propagating maximum (exact shape match).
 pub def (Real a) => elemMax(a: NdArray a, b: NdArray a): Result (NdArray a) NumErr =
-    binopImpl(a, b, (x, y) -> realMax(x, y))
+  binopImpl(a, b, (x, y) -> realMax(x, y))
 
 // ============================================================================
 // Unary & Scalar Ops (Infallible)
@@ -93,36 +93,36 @@ pub def (Real a) => elemMax(a: NdArray a, b: NdArray a): Result (NdArray a) NumE
 
 /// Map a pure function elementwise over an `NdArray a`.
 pub def (Scalar a, Scalar b) => mapElem(a: NdArray a, f: a -> b): NdArray b = {
-    let out: MutNdArray b = match mutUninitShape(a.shape) {
-        Ok(m) -> m,
-        Err(_) -> panic("num.ops.mapElem: output byte capacity overflow"),
-    };
-    let n = out.numel;
-    let esIn64 = intToI64(a.elemSize);
-    let esOut64 = intToI64(out.elemSize);
-    if (n > intToI64(0)) {
-        withForeignPtr(out.buf, (pd) ->
-            withForeignPtr(a.buf, (ps) -> {
-                if (a.contiguous) {
-                    let offA = a.offset;
-                    let i = cell intToI64(0);
-                    while (@i < n) {
-                        let v: a = scalarReadLe(ps, (offA + @i) * esIn64);
-                        scalarWriteLe(pd, @i * esOut64, f(v));
-                        i <- @i + intToI64(1)
-                    }
-                } else {
-                    let i = cell intToI64(0);
-                    while (@i < n) {
-                        let v: a = scalarReadLe(ps, logicalToElemOffset(a, @i) * esIn64);
-                        scalarWriteLe(pd, @i * esOut64, f(v));
-                        i <- @i + intToI64(1)
-                    }
-                }
-            })
-        )
-    } else ();
-    unsafeFreeze(out)
+  let out: MutNdArray b = match mutUninitShape(a.shape) {
+    Ok(m) -> m,
+    Err(_) -> panic("num.ops.mapElem: output byte capacity overflow"),
+  };
+  let n = out.numel;
+  let esIn64 = intToI64(a.elemSize);
+  let esOut64 = intToI64(out.elemSize);
+  if (n > intToI64(0)) {
+    withForeignPtr(out.buf, (pd) ->
+      withForeignPtr(a.buf, (ps) -> {
+        if (a.contiguous) {
+          let offA = a.offset;
+          let i = cell intToI64(0);
+          while (@i < n) {
+            let v: a = scalarReadLe(ps, (offA + @i) * esIn64);
+            scalarWriteLe(pd, @i * esOut64, f(v));
+            i <- @i + intToI64(1)
+          }
+        } else {
+          let i = cell intToI64(0);
+          while (@i < n) {
+            let v: a = scalarReadLe(ps, logicalToElemOffset(a, @i) * esIn64);
+            scalarWriteLe(pd, @i * esOut64, f(v));
+            i <- @i + intToI64(1)
+          }
+        }
+      })
+    )
+  } else ();
+  unsafeFreeze(out)
 }
 
 pub def (Scalar a, Add a a a) => addScalar(a: NdArray a, s: a): NdArray a = mapElem(a, (x) -> x + s)
@@ -145,99 +145,99 @@ pub def (Scalar a, Mul a a a) => square(a: NdArray a): NdArray a = mapElem(a, (x
 
 /// Clamp all elements into `[lo, hi]` (preserves NaN).
 pub def (Real a, Ord a) => clip(a: NdArray a, lo: a, hi: a): NdArray a =
-    mapElem(a, (x) ->
-        if (realIsNan(x)) x
-        else if (x < lo) lo
-        else if (hi < x) hi
-        else x
-    )
+  mapElem(a, (x) ->
+    if (realIsNan(x)) x
+    else if (x < lo) lo
+    else if (hi < x) hi
+    else x
+  )
 
 // ============================================================================
 // Explicit 2D Row / Column Broadcasting (No Silent Shape Coercion)
 // ============================================================================
 
 def (Scalar a) => broadcastRowImpl(m: NdArray a, v: NdArray a, f: (a, a) -> a): Result (NdArray a) NumErr = {
-    if (immArrayLen(m.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(m.shape) })
-    else if (immArrayLen(v.shape) != 1) Err(RankMismatch { expected: 1, actual: immArrayLen(v.shape) })
-    else {
-        let rows = immArrayGet(m.shape, 0);
-        let cols = immArrayGet(m.shape, 1);
-        let vlen = immArrayGet(v.shape, 0);
-        if (vlen != cols) {
-            Err(ShapeMismatch("row broadcast: matrix " + formatShape(m.shape) + " vs row " + formatShape(v.shape)))
-        } else {
-            let out: MutNdArray a = mutUninit([rows, cols])?;
-            let es64 = intToI64(m.elemSize);
-            let rs = immArrayGet(m.strides, 0);
-            let cs = immArrayGet(m.strides, 1);
-            let vs = immArrayGet(v.strides, 0);
-            let cols64 = intToI64(cols);
-            withForeignPtr(out.buf, (pd) ->
-                withForeignPtr(m.buf, (pm) ->
-                    withForeignPtr(v.buf, (pv) -> {
-                        let r = cell 0;
-                        while (@r < rows) {
-                            let r64 = intToI64(@r);
-                            let mRow = m.offset + r64 * rs;
-                            let dRow = r64 * cols64;
-                            let c = cell 0;
-                            while (@c < cols) {
-                                let c64 = intToI64(@c);
-                                let vm: a = scalarReadLe(pm, (mRow + c64 * cs) * es64);
-                                let vv: a = scalarReadLe(pv, (v.offset + c64 * vs) * es64);
-                                scalarWriteLe(pd, (dRow + c64) * es64, f(vm, vv));
-                                c <- @c + 1
-                            };
-                            r <- @r + 1
-                        }
-                    })
-                )
-            );
-            Ok(unsafeFreeze(out))
-        }
+  if (immArrayLen(m.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(m.shape) })
+  else if (immArrayLen(v.shape) != 1) Err(RankMismatch { expected: 1, actual: immArrayLen(v.shape) })
+  else {
+    let rows = immArrayGet(m.shape, 0);
+    let cols = immArrayGet(m.shape, 1);
+    let vlen = immArrayGet(v.shape, 0);
+    if (vlen != cols) {
+      Err(ShapeMismatch("row broadcast: matrix " + formatShape(m.shape) + " vs row " + formatShape(v.shape)))
+    } else {
+      let out: MutNdArray a = mutUninit([rows, cols])?;
+      let es64 = intToI64(m.elemSize);
+      let rs = immArrayGet(m.strides, 0);
+      let cs = immArrayGet(m.strides, 1);
+      let vs = immArrayGet(v.strides, 0);
+      let cols64 = intToI64(cols);
+      withForeignPtr(out.buf, (pd) ->
+        withForeignPtr(m.buf, (pm) ->
+          withForeignPtr(v.buf, (pv) -> {
+            let r = cell 0;
+            while (@r < rows) {
+              let r64 = intToI64(@r);
+              let mRow = m.offset + r64 * rs;
+              let dRow = r64 * cols64;
+              let c = cell 0;
+              while (@c < cols) {
+                let c64 = intToI64(@c);
+                let vm: a = scalarReadLe(pm, (mRow + c64 * cs) * es64);
+                let vv: a = scalarReadLe(pv, (v.offset + c64 * vs) * es64);
+                scalarWriteLe(pd, (dRow + c64) * es64, f(vm, vv));
+                c <- @c + 1
+              };
+              r <- @r + 1
+            }
+          })
+        )
+      );
+      Ok(unsafeFreeze(out))
     }
+  }
 }
 
 def (Scalar a) => broadcastColImpl(m: NdArray a, v: NdArray a, f: (a, a) -> a): Result (NdArray a) NumErr = {
-    if (immArrayLen(m.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(m.shape) })
-    else if (immArrayLen(v.shape) != 1) Err(RankMismatch { expected: 1, actual: immArrayLen(v.shape) })
-    else {
-        let rows = immArrayGet(m.shape, 0);
-        let cols = immArrayGet(m.shape, 1);
-        let vlen = immArrayGet(v.shape, 0);
-        if (vlen != rows) {
-            Err(ShapeMismatch("col broadcast: matrix " + formatShape(m.shape) + " vs col " + formatShape(v.shape)))
-        } else {
-            let out: MutNdArray a = mutUninit([rows, cols])?;
-            let es64 = intToI64(m.elemSize);
-            let rs = immArrayGet(m.strides, 0);
-            let cs = immArrayGet(m.strides, 1);
-            let vs = immArrayGet(v.strides, 0);
-            let cols64 = intToI64(cols);
-            withForeignPtr(out.buf, (pd) ->
-                withForeignPtr(m.buf, (pm) ->
-                    withForeignPtr(v.buf, (pv) -> {
-                        let r = cell 0;
-                        while (@r < rows) {
-                            let r64 = intToI64(@r);
-                            let mRow = m.offset + r64 * rs;
-                            let dRow = r64 * cols64;
-                            let vv: a = scalarReadLe(pv, (v.offset + r64 * vs) * es64);
-                            let c = cell 0;
-                            while (@c < cols) {
-                                let c64 = intToI64(@c);
-                                let vm: a = scalarReadLe(pm, (mRow + c64 * cs) * es64);
-                                scalarWriteLe(pd, (dRow + c64) * es64, f(vm, vv));
-                                c <- @c + 1
-                            };
-                            r <- @r + 1
-                        }
-                    })
-                )
-            );
-            Ok(unsafeFreeze(out))
-        }
+  if (immArrayLen(m.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(m.shape) })
+  else if (immArrayLen(v.shape) != 1) Err(RankMismatch { expected: 1, actual: immArrayLen(v.shape) })
+  else {
+    let rows = immArrayGet(m.shape, 0);
+    let cols = immArrayGet(m.shape, 1);
+    let vlen = immArrayGet(v.shape, 0);
+    if (vlen != rows) {
+      Err(ShapeMismatch("col broadcast: matrix " + formatShape(m.shape) + " vs col " + formatShape(v.shape)))
+    } else {
+      let out: MutNdArray a = mutUninit([rows, cols])?;
+      let es64 = intToI64(m.elemSize);
+      let rs = immArrayGet(m.strides, 0);
+      let cs = immArrayGet(m.strides, 1);
+      let vs = immArrayGet(v.strides, 0);
+      let cols64 = intToI64(cols);
+      withForeignPtr(out.buf, (pd) ->
+        withForeignPtr(m.buf, (pm) ->
+          withForeignPtr(v.buf, (pv) -> {
+            let r = cell 0;
+            while (@r < rows) {
+              let r64 = intToI64(@r);
+              let mRow = m.offset + r64 * rs;
+              let dRow = r64 * cols64;
+              let vv: a = scalarReadLe(pv, (v.offset + r64 * vs) * es64);
+              let c = cell 0;
+              while (@c < cols) {
+                let c64 = intToI64(@c);
+                let vm: a = scalarReadLe(pm, (mRow + c64 * cs) * es64);
+                scalarWriteLe(pd, (dRow + c64) * es64, f(vm, vv));
+                c <- @c + 1
+              };
+              r <- @r + 1
+            }
+          })
+        )
+      );
+      Ok(unsafeFreeze(out))
     }
+  }
 }
 
 pub def (Scalar a, Add a a a) => addRow(m: NdArray a, v: NdArray a): Result (NdArray a) NumErr = broadcastRowImpl(m, v, (x, y) -> x + y)
@@ -259,34 +259,34 @@ pub def (Scalar a, Ord a) => ltScalar(a: NdArray a, s: a): NdArray Bool = mapEle
 
 /// Select elements from `onTrue` where `mask` is `true`, else from `onFalse`.
 pub def (Scalar a) => whereMask(mask: NdArray Bool, onTrue: NdArray a, onFalse: NdArray a): Result (NdArray a) NumErr = {
-    if (!shapesEqual(mask.shape, onTrue.shape) || !shapesEqual(mask.shape, onFalse.shape)) {
-        Err(ShapeMismatch("whereMask: shapes must match"))
-    } else {
-        let out: MutNdArray a = mutUninitShape(onTrue.shape)?;
-        let n = out.numel;
-        let es64 = intToI64(onTrue.elemSize);
-        if (n > intToI64(0)) {
-            withForeignPtr(out.buf, (pd) ->
-                withForeignPtr(mask.buf, (pm) ->
-                    withForeignPtr(onTrue.buf, (pt) ->
-                        withForeignPtr(onFalse.buf, (pf) -> {
-                            let i = cell intToI64(0);
-                            while (@i < n) {
-                                let mOff = logicalToElemOffset(mask, @i);
-                                let cond = sys.ffi.byteAt(sys.ffi.offset(pm, mOff), 0) != 0;
-                                let v: a =
-                                    if (cond) scalarReadLe(pt, logicalToElemOffset(onTrue, @i) * es64)
-                                    else scalarReadLe(pf, logicalToElemOffset(onFalse, @i) * es64);
-                                scalarWriteLe(pd, @i * es64, v);
-                                i <- @i + intToI64(1)
-                            }
-                        })
-                    )
-                )
-            )
-        } else ();
-        Ok(unsafeFreeze(out))
-    }
+  if (!shapesEqual(mask.shape, onTrue.shape) || !shapesEqual(mask.shape, onFalse.shape)) {
+    Err(ShapeMismatch("whereMask: shapes must match"))
+  } else {
+    let out: MutNdArray a = mutUninitShape(onTrue.shape)?;
+    let n = out.numel;
+    let es64 = intToI64(onTrue.elemSize);
+    if (n > intToI64(0)) {
+      withForeignPtr(out.buf, (pd) ->
+        withForeignPtr(mask.buf, (pm) ->
+          withForeignPtr(onTrue.buf, (pt) ->
+            withForeignPtr(onFalse.buf, (pf) -> {
+              let i = cell intToI64(0);
+              while (@i < n) {
+                let mOff = logicalToElemOffset(mask, @i);
+                let cond = sys.ffi.byteAt(sys.ffi.offset(pm, mOff), 0) != 0;
+                let v: a =
+                  if (cond) scalarReadLe(pt, logicalToElemOffset(onTrue, @i) * es64)
+                  else scalarReadLe(pf, logicalToElemOffset(onFalse, @i) * es64);
+                scalarWriteLe(pd, @i * es64, v);
+                i <- @i + intToI64(1)
+              }
+            })
+          )
+        )
+      )
+    } else ();
+    Ok(unsafeFreeze(out))
+  }
 }
 
 // ============================================================================
@@ -296,202 +296,202 @@ pub def (Scalar a) => whereMask(mask: NdArray Bool, onTrue: NdArray a, onFalse: 
 /// Sum of all elements accumulated in `Float` (f64; propagates NaN).
 /// Note: for exact `Int64` summation beyond 2^53, use `sumInt64`.
 pub def (Scalar a) => sum(a: NdArray a): Float = {
-    let n = a.numel;
-    let es64 = intToI64(a.elemSize);
-    withForeignPtr(a.buf, (p) -> {
-        let acc = cell 0.0;
-        let i = cell intToI64(0);
-        if (a.contiguous) {
-            let offA = a.offset;
-            while (@i < n) {
-                let v: a = scalarReadLe(p, (offA + @i) * es64);
-                acc <- @acc + scalarToFloat64(v);
-                i <- @i + intToI64(1)
-            }
-        } else {
-            while (@i < n) {
-                let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
-                acc <- @acc + scalarToFloat64(v);
-                i <- @i + intToI64(1)
-            }
-        };
-        @acc
-    })
+  let n = a.numel;
+  let es64 = intToI64(a.elemSize);
+  withForeignPtr(a.buf, (p) -> {
+    let acc = cell 0.0;
+    let i = cell intToI64(0);
+    if (a.contiguous) {
+      let offA = a.offset;
+      while (@i < n) {
+        let v: a = scalarReadLe(p, (offA + @i) * es64);
+        acc <- @acc + scalarToFloat64(v);
+        i <- @i + intToI64(1)
+      }
+    } else {
+      while (@i < n) {
+        let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
+        acc <- @acc + scalarToFloat64(v);
+        i <- @i + intToI64(1)
+      }
+    };
+    @acc
+  })
 }
 
 /// Exact 64-bit integer sum of an `NdArray Int64`.
 pub def sumInt64(a: NdArray Int64): Int64 = {
-    let n = a.numel;
-    withForeignPtr(a.buf, (p) -> {
-        let acc = cell intToI64(0);
-        let i = cell intToI64(0);
-        while (@i < n) {
-            let v = sys.ffi.readI64Le(p, logicalToElemOffset(a, @i) * intToI64(8));
-            acc <- @acc + v;
-            i <- @i + intToI64(1)
-        };
-        @acc
-    })
+  let n = a.numel;
+  withForeignPtr(a.buf, (p) -> {
+    let acc = cell intToI64(0);
+    let i = cell intToI64(0);
+    while (@i < n) {
+      let v = sys.ffi.readI64Le(p, logicalToElemOffset(a, @i) * intToI64(8));
+      acc <- @acc + v;
+      i <- @i + intToI64(1)
+    };
+    @acc
+  })
 }
 
 /// Arithmetic mean of all elements (`NaN` if empty).
 pub def (Scalar a) => mean(a: NdArray a): Float =
-    if (a.numel == intToI64(0)) 0.0 / 0.0
-    else sum(a) / i64ToFloat(a.numel)
+  if (a.numel == intToI64(0)) 0.0 / 0.0
+  else sum(a) / i64ToFloat(a.numel)
 
 /// Two-pass variance of all elements with explicit `Dof` (`Pop` or `Sample`).
 pub def (Scalar a) => variance(a: NdArray a, dof: Dof): Float = {
-    let n = a.numel;
-    let denom = match dof {
-        Pop -> n,
-        Sample -> n - intToI64(1),
-    };
-    if (denom <= intToI64(0)) 0.0 / 0.0
-    else {
-        let mu = mean(a);
-        let es64 = intToI64(a.elemSize);
-        let ss = withForeignPtr(a.buf, (p) -> {
-            let acc = cell 0.0;
-            let i = cell intToI64(0);
-            while (@i < n) {
-                let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
-                let d = scalarToFloat64(v) - mu;
-                acc <- @acc + d * d;
-                i <- @i + intToI64(1)
-            };
-            @acc
-        });
-        ss / i64ToFloat(denom)
-    }
+  let n = a.numel;
+  let denom = match dof {
+    Pop -> n,
+    Sample -> n - intToI64(1),
+  };
+  if (denom <= intToI64(0)) 0.0 / 0.0
+  else {
+    let mu = mean(a);
+    let es64 = intToI64(a.elemSize);
+    let ss = withForeignPtr(a.buf, (p) -> {
+      let acc = cell 0.0;
+      let i = cell intToI64(0);
+      while (@i < n) {
+        let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
+        let d = scalarToFloat64(v) - mu;
+        acc <- @acc + d * d;
+        i <- @i + intToI64(1)
+      };
+      @acc
+    });
+    ss / i64ToFloat(denom)
+  }
 }
 
 /// Standard deviation with explicit `Dof` (`Pop` or `Sample`).
 pub def (Scalar a) => std(a: NdArray a, dof: Dof): Float =
-    sqrt(variance(a, dof))
+  sqrt(variance(a, dof))
 
 /// Minimum element (`None` if empty; consistently propagates NaN regardless of position).
 pub def (Real a) => minVal(a: NdArray a): Option a =
-    if (a.numel == intToI64(0)) None
-    else {
-        let n = a.numel;
-        let es64 = intToI64(a.elemSize);
-        let best = withForeignPtr(a.buf, (p) -> {
-            let first: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(0)) * es64);
-            let cur = cell first;
-            let i = cell intToI64(1);
-            while (@i < n) {
-                let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
-                cur <- realMin(@cur, v);
-                i <- @i + intToI64(1)
-            };
-            @cur
-        });
-        Some(best)
-    }
+  if (a.numel == intToI64(0)) None
+  else {
+    let n = a.numel;
+    let es64 = intToI64(a.elemSize);
+    let best = withForeignPtr(a.buf, (p) -> {
+      let first: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(0)) * es64);
+      let cur = cell first;
+      let i = cell intToI64(1);
+      while (@i < n) {
+        let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
+        cur <- realMin(@cur, v);
+        i <- @i + intToI64(1)
+      };
+      @cur
+    });
+    Some(best)
+  }
 
 /// Maximum element (`None` if empty; consistently propagates NaN regardless of position).
 pub def (Real a) => maxVal(a: NdArray a): Option a =
-    if (a.numel == intToI64(0)) None
-    else {
-        let n = a.numel;
-        let es64 = intToI64(a.elemSize);
-        let best = withForeignPtr(a.buf, (p) -> {
-            let first: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(0)) * es64);
-            let cur = cell first;
-            let i = cell intToI64(1);
-            while (@i < n) {
-                let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
-                cur <- realMax(@cur, v);
-                i <- @i + intToI64(1)
-            };
-            @cur
-        });
-        Some(best)
-    }
+  if (a.numel == intToI64(0)) None
+  else {
+    let n = a.numel;
+    let es64 = intToI64(a.elemSize);
+    let best = withForeignPtr(a.buf, (p) -> {
+      let first: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(0)) * es64);
+      let cur = cell first;
+      let i = cell intToI64(1);
+      while (@i < n) {
+        let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
+        cur <- realMax(@cur, v);
+        i <- @i + intToI64(1)
+      };
+      @cur
+    });
+    Some(best)
+  }
 
 /// Inner product of two 1D arrays (accumulated in f64).
 pub def (Scalar a) => dot(x: NdArray a, y: NdArray a): Result Float NumErr = {
-    if (immArrayLen(x.shape) != 1 || immArrayLen(y.shape) != 1) {
-        Err(RankMismatch { expected: 1, actual: if (immArrayLen(x.shape) != 1) immArrayLen(x.shape) else immArrayLen(y.shape) })
-    } else if (!shapesEqual(x.shape, y.shape)) {
-        Err(ShapeMismatch("dot: " + formatShape(x.shape) + " vs " + formatShape(y.shape)))
-    } else {
-        let n = x.numel;
-        let es64 = intToI64(x.elemSize);
-        let res = withForeignPtr(x.buf, (px) ->
-            withForeignPtr(y.buf, (py) -> {
-                let acc = cell 0.0;
-                let i = cell intToI64(0);
-                while (@i < n) {
-                    let vx: a = scalarReadLe(px, logicalToElemOffset(x, @i) * es64);
-                    let vy: a = scalarReadLe(py, logicalToElemOffset(y, @i) * es64);
-                    acc <- @acc + scalarToFloat64(vx) * scalarToFloat64(vy);
-                    i <- @i + intToI64(1)
-                };
-                @acc
-            })
-        );
-        Ok(res)
-    }
+  if (immArrayLen(x.shape) != 1 || immArrayLen(y.shape) != 1) {
+    Err(RankMismatch { expected: 1, actual: if (immArrayLen(x.shape) != 1) immArrayLen(x.shape) else immArrayLen(y.shape) })
+  } else if (!shapesEqual(x.shape, y.shape)) {
+    Err(ShapeMismatch("dot: " + formatShape(x.shape) + " vs " + formatShape(y.shape)))
+  } else {
+    let n = x.numel;
+    let es64 = intToI64(x.elemSize);
+    let res = withForeignPtr(x.buf, (px) ->
+      withForeignPtr(y.buf, (py) -> {
+        let acc = cell 0.0;
+        let i = cell intToI64(0);
+        while (@i < n) {
+          let vx: a = scalarReadLe(px, logicalToElemOffset(x, @i) * es64);
+          let vy: a = scalarReadLe(py, logicalToElemOffset(y, @i) * es64);
+          acc <- @acc + scalarToFloat64(vx) * scalarToFloat64(vy);
+          i <- @i + intToI64(1)
+        };
+        @acc
+      })
+    );
+    Ok(res)
+  }
 }
 
 /// Sum along `axis` (`0` = reduce rows -> `[C]`, `1` = reduce cols -> `[R]`) for a 2D array.
 pub def (Scalar a) => sumAxis2d(m: NdArray a, axis: Int): Result (NdArray Float) NumErr = {
-    if (immArrayLen(m.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(m.shape) })
-    else if (axis != 0 && axis != 1) Err(AxisOutOfBounds { axis: axis, rank: 2 })
-    else {
-        let rows = immArrayGet(m.shape, 0);
-        let cols = immArrayGet(m.shape, 1);
-        let rs = immArrayGet(m.strides, 0);
-        let cs = immArrayGet(m.strides, 1);
-        let es64 = intToI64(m.elemSize);
-        if (axis == 0) {
-            let out: MutNdArray Float = mutUninit([cols])?;
-            withForeignPtr(out.buf, (pd) ->
-                withForeignPtr(m.buf, (pm) -> {
-                    let c = cell 0;
-                    while (@c < cols) {
-                        let c64 = intToI64(@c);
-                        let acc = cell 0.0;
-                        let r = cell 0;
-                        while (@r < rows) {
-                            let v: a = scalarReadLe(pm, (m.offset + intToI64(@r) * rs + c64 * cs) * es64);
-                            acc <- @acc + scalarToFloat64(v);
-                            r <- @r + 1
-                        };
-                        sys.ffi.writeF64Le(pd, c64 * intToI64(8), @acc);
-                        c <- @c + 1
-                    }
-                })
-            );
-            Ok(unsafeFreeze(out))
-        } else {
-            let out: MutNdArray Float = mutUninit([rows])?;
-            withForeignPtr(out.buf, (pd) ->
-                withForeignPtr(m.buf, (pm) -> {
-                    let r = cell 0;
-                    while (@r < rows) {
-                        let r64 = intToI64(@r);
-                        let acc = cell 0.0;
-                        let c = cell 0;
-                        while (@c < cols) {
-                            let v: a = scalarReadLe(pm, (m.offset + r64 * rs + intToI64(@c) * cs) * es64);
-                            acc <- @acc + scalarToFloat64(v);
-                            c <- @c + 1
-                        };
-                        sys.ffi.writeF64Le(pd, r64 * intToI64(8), @acc);
-                        r <- @r + 1
-                    }
-                })
-            );
-            Ok(unsafeFreeze(out))
-        }
+  if (immArrayLen(m.shape) != 2) Err(RankMismatch { expected: 2, actual: immArrayLen(m.shape) })
+  else if (axis != 0 && axis != 1) Err(AxisOutOfBounds { axis: axis, rank: 2 })
+  else {
+    let rows = immArrayGet(m.shape, 0);
+    let cols = immArrayGet(m.shape, 1);
+    let rs = immArrayGet(m.strides, 0);
+    let cs = immArrayGet(m.strides, 1);
+    let es64 = intToI64(m.elemSize);
+    if (axis == 0) {
+      let out: MutNdArray Float = mutUninit([cols])?;
+      withForeignPtr(out.buf, (pd) ->
+        withForeignPtr(m.buf, (pm) -> {
+          let c = cell 0;
+          while (@c < cols) {
+            let c64 = intToI64(@c);
+            let acc = cell 0.0;
+            let r = cell 0;
+            while (@r < rows) {
+              let v: a = scalarReadLe(pm, (m.offset + intToI64(@r) * rs + c64 * cs) * es64);
+              acc <- @acc + scalarToFloat64(v);
+              r <- @r + 1
+            };
+            sys.ffi.writeF64Le(pd, c64 * intToI64(8), @acc);
+            c <- @c + 1
+          }
+        })
+      );
+      Ok(unsafeFreeze(out))
+    } else {
+      let out: MutNdArray Float = mutUninit([rows])?;
+      withForeignPtr(out.buf, (pd) ->
+        withForeignPtr(m.buf, (pm) -> {
+          let r = cell 0;
+          while (@r < rows) {
+            let r64 = intToI64(@r);
+            let acc = cell 0.0;
+            let c = cell 0;
+            while (@c < cols) {
+              let v: a = scalarReadLe(pm, (m.offset + r64 * rs + intToI64(@c) * cs) * es64);
+              acc <- @acc + scalarToFloat64(v);
+              c <- @c + 1
+            };
+            sys.ffi.writeF64Le(pd, r64 * intToI64(8), @acc);
+            r <- @r + 1
+          }
+        })
+      );
+      Ok(unsafeFreeze(out))
     }
+  }
 }
 
 /// Mean along `axis` (`0` or `1`) for a 2D array.
 pub def (Scalar a) => meanAxis2d(m: NdArray a, axis: Int): Result (NdArray Float) NumErr = {
-    let s = sumAxis2d(m, axis)?;
-    let denom = intToFloat(immArrayGet(m.shape, axis));
-    Ok(divScalar(s, denom))
+  let s = sumAxis2d(m, axis)?;
+  let denom = intToFloat(immArrayGet(m.shape, axis));
+  Ok(divScalar(s, denom))
 }
