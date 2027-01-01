@@ -61,36 +61,35 @@ pub data MutNdArray a {
 pub def validateShape(dims: List Int): Result (ImmArray Int, ImmArray Int64, Int64) NumErr = {
   let r = std.control.len(dims);
   let shMut = arrayNew(r, 0);
-  let ok = cell true;
-  let cur = cell dims;
-  let i = cell 0;
-  while (@i < r && @ok) {
-    match @cur {
-      Cons(d, rest) -> {
-        if (d < 0) ok <- false
-        else {
-          arraySet(shMut, @i, d);
-          cur <- rest;
-          i <- @i + 1
-        }
-      },
-      Nil -> ok <- false,
-    }
+  let ok = for (i = 0, cur = dims) {
+    if (i < r) {
+      match cur {
+        Cons(d, rest) -> {
+          if (d < 0) false
+          else {
+            arraySet(shMut, i, d);
+            continue(i + 1, rest)
+          }
+        },
+        Nil -> false,
+      }
+    } else true
   };
-  if (!@ok) Err(InvalidShape("shape dimensions must be non-negative"))
+  if (!ok) Err(InvalidShape("shape dimensions must be non-negative"))
   else {
     let stMut = arrayNew(r, intToI64(1));
     let stride = cell intToI64(1);
     let overflow = cell false;
-    let k = cell (r - 1);
-    while (@k >= 0 && !@overflow) {
-      let d = arrayGet(shMut, @k);
-      arraySet(stMut, @k, @stride);
-      match checkedMulNonNegI64(@stride, intToI64(d)) {
-        Some(next) -> stride <- next,
-        None -> overflow <- true,
-      };
-      k <- @k - 1
+    for (k = (r - 1)) {
+      if (k >= 0 && !@overflow) {
+        let d = arrayGet(shMut, k);
+        arraySet(stMut, k, @stride);
+        match checkedMulNonNegI64(@stride, intToI64(d)) {
+          Some(next) -> stride <- next,
+          None -> overflow <- true,
+        };
+        continue(k - 1)
+      } else ()
     };
     if (@overflow) Err(CapacityOverflow("shape element count overflows Int64"))
     else Ok((arrayFreeze(shMut), arrayFreeze(stMut), @stride))
@@ -109,12 +108,13 @@ pub def computeRowMajorStrides(sh: ImmArray Int): (ImmArray Int64, Int64) = {
   let r = immArrayLen(sh);
   let stMut = arrayNew(r, intToI64(1));
   let stride = cell intToI64(1);
-  let k = cell (r - 1);
-  while (@k >= 0) {
-    let d = immArrayGet(sh, @k);
-    arraySet(stMut, @k, @stride);
-    stride <- @stride * intToI64(d);
-    k <- @k - 1
+  for (k = (r - 1)) {
+    if (k >= 0) {
+      let d = immArrayGet(sh, k);
+      arraySet(stMut, k, @stride);
+      stride <- @stride * intToI64(d);
+      continue(k - 1)
+    } else ()
   };
   (arrayFreeze(stMut), @stride)
 }
@@ -125,16 +125,12 @@ pub verified def shapesEqual(a: ImmArray Int, b: ImmArray Int): Bool = {
   let rb = immArrayLen(b);
   if (ra != rb) false
   else {
-    let eq = cell true;
-    let i = cell 0;
-    while (@i < ra && @eq)
-      invariant 0 <= @i && @i <= ra
-      decreases ra - @i
-    {
-      if (immArrayGet(a, @i) != immArrayGet(b, @i)) eq <- false else ();
-      i <- @i + 1
-    };
-    @eq
+    for (i = 0) {
+      if (i < ra) {
+        if (immArrayGet(a, i) != immArrayGet(b, i)) false
+        else continue(i + 1)
+      } else true
+    }
   }
 }
 
@@ -143,32 +139,28 @@ pub verified def isRowMajorStrides(sh: ImmArray Int, st: ImmArray Int64): Bool
   requires immArrayLen(sh) == immArrayLen(st)
 = {
   let r = immArrayLen(sh);
-  let ok = cell true;
-  let expected = cell intToI64(1);
-  let k = cell (r - 1);
-  while (@k >= 0 && @ok)
-    invariant -1 <= @k && @k < r
-    decreases @k + 1
+  for (k = r - 1, expected = intToI64(1))
+    invariant -1 <= k && k < r
+    decreases k + 1
   {
-    let d = immArrayGet(sh, @k);
-    if (d > 1) {
-      if (immArrayGet(st, @k) != @expected) ok <- false else ()
-    } else ();
-    expected <- @expected * intToI64(d);
-    k <- @k - 1
-  };
-  @ok
+    if (k >= 0) {
+      let d = immArrayGet(sh, k);
+      if (d > 1 && immArrayGet(st, k) != expected) false
+      else continue(k - 1, expected * intToI64(d))
+    } else true
+  }
 }
 
 /// Format an `ImmArray Int` shape as `"[d0, d1, ...]"`.
 pub def formatShape(sh: ImmArray Int): String = {
   let r = immArrayLen(sh);
   let out = cell "[";
-  let i = cell 0;
-  while (@i < r) {
-    if (@i > 0) out <- @out + ", " else ();
-    out <- @out + intToStr(immArrayGet(sh, @i));
-    i <- @i + 1
+  for (i = 0) {
+    if (i < r) {
+      if (i > 0) out <- @out + ", " else ();
+      out <- @out + intToStr(immArrayGet(sh, i));
+      continue(i + 1)
+    } else ()
   };
   @out + "]"
 }
@@ -190,13 +182,14 @@ pub def logicalToElemOffset(a: NdArray a, flatIdx: Int64): Int64 =
     let r = immArrayLen(a.shape);
     let rem = cell flatIdx;
     let off = cell a.offset;
-    let k = cell (r - 1);
-    while (@k >= 0) {
-      let d = intToI64(immArrayGet(a.shape, @k));
-      let coord = if (d > intToI64(0)) @rem % d else intToI64(0);
-      rem <- if (d > intToI64(0)) @rem / d else intToI64(0);
-      off <- @off + coord * immArrayGet(a.strides, @k);
-      k <- @k - 1
+    for (k = (r - 1)) {
+      if (k >= 0) {
+        let d = intToI64(immArrayGet(a.shape, k));
+        let coord = if (d > intToI64(0)) @rem % d else intToI64(0);
+        rem <- if (d > intToI64(0)) @rem / d else intToI64(0);
+        off <- @off + coord * immArrayGet(a.strides, k);
+        continue(k - 1)
+      } else ()
     };
     @off
   }
@@ -230,10 +223,11 @@ pub def dim(a: NdArray a, axis: Int): Result Int NumErr = {
 pub def shapeList(a: NdArray a): List Int = {
   let r = immArrayLen(a.shape);
   let acc = cell Nil;
-  let i = cell (r - 1);
-  while (@i >= 0) {
-    acc <- Cons(immArrayGet(a.shape, @i), @acc);
-    i <- @i - 1
+  for (i = (r - 1)) {
+    if (i >= 0) {
+      acc <- Cons(immArrayGet(a.shape, i), @acc);
+      continue(i - 1)
+    } else ()
   };
   @acc
 }
@@ -314,11 +308,12 @@ pub def (Scalar a) => mutFull(dims: List Int, val: a): Result (MutNdArray a) Num
   let nbytes = checkedByteSize(n, es)?;
   let buf = allocRawBytesChecked(nbytes)?;
   withForeignPtr(buf, (p) -> {
-    let i = cell intToI64(0);
     let es64 = intToI64(es);
-    while (@i < n) {
-      scalarWriteLe(p, @i * es64, val);
-      i <- @i + intToI64(1)
+    for (i = intToI64(0)) {
+      if (i < n) {
+        scalarWriteLe(p, i * es64, val);
+        continue(i + intToI64(1))
+      } else ()
     }
   });
   Ok(MutNdArrayRepr { buf: buf, shape: sh, strides: st, numel: n, elemSize: es })
@@ -433,27 +428,29 @@ pub def (Scalar a) => contiguous(a: NdArray a): NdArray a =
             let s1 = immArrayGet(a.strides, 1);
             let baseOff = a.offset;
             let cols64 = intToI64(cols);
-            let ri = cell 0;
-            let ci = cell 0;
-            while (@ri < rows) {
-              let rowSrcBase = baseOff + intToI64(@ri) * s0;
-              let rowDstBase = intToI64(@ri) * cols64;
-              ci <- 0;
-              while (@ci < cols) {
-                let srcOff = (rowSrcBase + intToI64(@ci) * s1) * es64;
-                let v: a = scalarReadLe(ps, srcOff);
-                scalarWriteLe(pd, (rowDstBase + intToI64(@ci)) * es64, v);
-                ci <- @ci + 1
-              };
-              ri <- @ri + 1
+            for (ri = 0) {
+              if (ri < rows) {
+                let rowSrcBase = baseOff + intToI64(ri) * s0;
+                let rowDstBase = intToI64(ri) * cols64;
+                for (ci = 0) {
+                  if (ci < cols) {
+                    let srcOff = (rowSrcBase + intToI64(ci) * s1) * es64;
+                    let v: a = scalarReadLe(ps, srcOff);
+                    scalarWriteLe(pd, (rowDstBase + intToI64(ci)) * es64, v);
+                    continue(ci + 1)
+                  } else ()
+                };
+                continue(ri + 1)
+              } else ()
             }
           } else {
-            let i = cell intToI64(0);
-            while (@i < n) {
-              let srcOff = logicalToElemOffset(a, @i) * es64;
-              let v: a = scalarReadLe(ps, srcOff);
-              scalarWriteLe(pd, @i * es64, v);
-              i <- @i + intToI64(1)
+            for (i = intToI64(0)) {
+              if (i < n) {
+                let srcOff = logicalToElemOffset(a, i) * es64;
+                let v: a = scalarReadLe(ps, srcOff);
+                scalarWriteLe(pd, i * es64, v);
+                continue(i + intToI64(1))
+              } else ()
             }
           }
         })
@@ -531,18 +528,17 @@ pub def (Scalar a) => fromList(dims: List Int, xs: List a): Result (NdArray a) N
     let nbytes = checkedByteSize(n, es)?;
     let buf = allocRawBytesChecked(nbytes)?;
     withForeignPtr(buf, (p) -> {
-      let cur = cell xs;
-      let i = cell intToI64(0);
       let es64 = intToI64(es);
-      while (@i < n) {
-        match @cur {
-          Cons(v, rest) -> {
-            scalarWriteLe(p, @i * es64, v);
-            cur <- rest;
-            i <- @i + intToI64(1)
-          },
-          Nil -> i <- n,
-        }
+      for (i = intToI64(0), cur = xs) {
+        if (i < n) {
+          match cur {
+            Cons(v, rest) -> {
+              scalarWriteLe(p, i * es64, v);
+              continue(i + intToI64(1), rest)
+            },
+            Nil -> (),
+          }
+        } else ()
       }
     });
     Ok(NdArrayRepr {
@@ -575,10 +571,11 @@ pub def (Scalar a) => fromMutArray(arr: MutArray a, n: Int): Result (NdArray a) 
     let m: MutNdArray a = mutUninit([n])?;
     let es64 = intToI64(m.elemSize);
     withForeignPtr(m.buf, (p) -> {
-      let i = cell 0;
-      while (@i < n) {
-        scalarWriteLe(p, intToI64(@i) * es64, arrayGet(arr, @i));
-        i <- @i + 1
+      for (i = 0) {
+        if (i < n) {
+          scalarWriteLe(p, intToI64(i) * es64, arrayGet(arr, i));
+          continue(i + 1)
+        } else ()
       }
     });
     Ok(unsafeFreeze(m))
@@ -592,11 +589,12 @@ pub def (Scalar a) => toMutArray(a: NdArray a): Result (MutArray a) NumErr = {
   let out = arrayNew(n, z);
   let es64 = intToI64(a.elemSize);
   withForeignPtr(a.buf, (p) -> {
-    let i = cell 0;
-    while (@i < n) {
-      let v: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(@i)) * es64);
-      arraySet(out, @i, v);
-      i <- @i + 1
+    for (i = 0) {
+      if (i < n) {
+        let v: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(i)) * es64);
+        arraySet(out, i, v);
+        continue(i + 1)
+      } else ()
     }
   });
   Ok(out)
@@ -619,33 +617,33 @@ pub def (Scalar a) => mat(rows: List (List a)): Result (NdArray a) NumErr = matc
       let rCur = cell rows;
       let r = cell 0;
       let es64 = intToI64(es);
-      while (@r < nr && @ok) {
-        match @rCur {
-          Cons(rowXs, rRest) -> {
-            let rl = std.control.len(rowXs);
-            if (rl != nc) {
-              ok <- false;
-              badLen <- rl
-            } else {
-              let cCur = cell rowXs;
-              let c = cell 0;
-              let rowOff = intToI64(@r) * intToI64(nc);
-              while (@c < nc) {
-                match @cCur {
-                  Cons(v, cRest) -> {
-                    scalarWriteLe(p, (rowOff + intToI64(@c)) * es64, v);
-                    cCur <- cRest;
-                    c <- @c + 1
-                  },
-                  Nil -> c <- nc,
-                }
-              };
-              rCur <- rRest;
-              r <- @r + 1
-            }
-          },
-          Nil -> r <- nr,
-        }
+      for (r = 0, rCur = rows, ok = true) {
+        if (r < nr && ok) {
+          match rCur {
+            Cons(rowXs, rRest) -> {
+              let rl = std.control.len(rowXs);
+              if (rl != nc) {
+                badLen <- rl;
+                continue(r, rRest, false)
+              } else {
+                let rowOff = intToI64(r) * intToI64(nc);
+                for (c = 0, cCur = rowXs) {
+                  if (c < nc) {
+                    match cCur {
+                      Cons(v, cRest) -> {
+                        scalarWriteLe(p, (rowOff + intToI64(c)) * es64, v);
+                        continue(c + 1, cRest)
+                      },
+                      Nil -> (),
+                    }
+                  } else ()
+                };
+                continue(r + 1, rRest, true)
+              }
+            },
+            Nil -> (),
+          }
+        } else ()
       }
     });
     if (!@ok) {
@@ -670,10 +668,11 @@ pub def arange(start: Float, step: Float, n: Int): Result (NdArray Float) NumErr
   else {
     let m: MutNdArray Float = mutUninit([n])?;
     withForeignPtr(m.buf, (p) -> {
-      let i = cell 0;
-      while (@i < n) {
-        sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), start + intToFloat(@i) * step);
-        i <- @i + 1
+      for (i = 0) {
+        if (i < n) {
+          sys.ffi.writeF64Le(p, intToI64(i) * intToI64(8), start + intToFloat(i) * step);
+          continue(i + 1)
+        } else ()
       }
     });
     Ok(unsafeFreeze(m))
@@ -691,20 +690,22 @@ pub def linspace(start: Float, stop: Float, n: Int): Result (NdArray Float) NumE
         sys.ffi.writeF64Le(p, intToI64(0), start)
       } else if (n > 1) {
         if (start == stop) {
-          let i = cell 0;
-          while (@i < n) {
-            sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), start);
-            i <- @i + 1
+          for (i = 0) {
+            if (i < n) {
+              sys.ffi.writeF64Le(p, intToI64(i) * intToI64(8), start);
+              continue(i + 1)
+            } else ()
           }
         } else {
           let denom = intToFloat(n - 1);
           sys.ffi.writeF64Le(p, intToI64(0), start);
-          let i = cell 1;
-          while (@i < n - 1) {
-            let t = intToFloat(@i) / denom;
-            let v = (1.0 - t) * start + t * stop;
-            sys.ffi.writeF64Le(p, intToI64(@i) * intToI64(8), v);
-            i <- @i + 1
+          for (i = 1) {
+            if (i < n - 1) {
+              let t = intToFloat(i) / denom;
+              let v = (1.0 - t) * start + t * stop;
+              sys.ffi.writeF64Le(p, intToI64(i) * intToI64(8), v);
+              continue(i + 1)
+            } else ()
           };
           sys.ffi.writeF64Le(p, intToI64(n - 1) * intToI64(8), stop)
         }
@@ -723,10 +724,11 @@ pub def (Scalar a) => eye(n: Int): Result (NdArray a) NumErr = {
     let es64 = intToI64(m.elemSize);
     let n64 = intToI64(n);
     withForeignPtr(m.buf, (p) -> {
-      let i = cell intToI64(0);
-      while (@i < n64) {
-        scalarWriteLe(p, (@i * n64 + @i) * es64, one);
-        i <- @i + intToI64(1)
+      for (i = intToI64(0)) {
+        if (i < n64) {
+          scalarWriteLe(p, (i * n64 + i) * es64, one);
+          continue(i + intToI64(1))
+        } else ()
       }
     });
     Ok(unsafeFreeze(m))
@@ -739,15 +741,17 @@ pub def (Scalar a) => fromFn2d(rows: Int, cols: Int, f: (Int, Int) -> a): Result
   let es64 = intToI64(m.elemSize);
   let cols64 = intToI64(cols);
   withForeignPtr(m.buf, (p) -> {
-    let r = cell 0;
-    while (@r < rows) {
-      let c = cell 0;
-      let rowBase = intToI64(@r) * cols64;
-      while (@c < cols) {
-        scalarWriteLe(p, (rowBase + intToI64(@c)) * es64, f(@r, @c));
-        c <- @c + 1
-      };
-      r <- @r + 1
+    for (r = 0) {
+      if (r < rows) {
+        let rowBase = intToI64(r) * cols64;
+        for (c = 0) {
+          if (c < cols) {
+            scalarWriteLe(p, (rowBase + intToI64(c)) * es64, f(r, c));
+            continue(c + 1)
+          } else ()
+        };
+        continue(r + 1)
+      } else ()
     }
   });
   Ok(unsafeFreeze(m))
@@ -764,12 +768,13 @@ pub def (Scalar a) => toFloat64(a: NdArray a): NdArray Float = {
   let es64 = intToI64(a.elemSize);
   withForeignPtr(out.buf, (pd) ->
     withForeignPtr(a.buf, (ps) -> {
-      let i = cell intToI64(0);
-      while (@i < n) {
-        let srcOff = logicalToElemOffset(a, @i) * es64;
-        let v: a = scalarReadLe(ps, srcOff);
-        sys.ffi.writeF64Le(pd, @i * intToI64(8), scalarToFloat64(v));
-        i <- @i + intToI64(1)
+      for (i = intToI64(0)) {
+        if (i < n) {
+          let srcOff = logicalToElemOffset(a, i) * es64;
+          let v: a = scalarReadLe(ps, srcOff);
+          sys.ffi.writeF64Le(pd, i * intToI64(8), scalarToFloat64(v));
+          continue(i + intToI64(1))
+        } else ()
       }
     })
   );
@@ -790,12 +795,13 @@ pub def toFloat32(a: NdArray Float): NdArray Float32 = {
         if (a.contiguous) {
           f64ToF32Scoped(ps, a.offset * 8, pd, 0, n)
         } else {
-          let i = cell 0;
-          while (@i < n) {
-            let srcOff = logicalToElemOffset(a, @i) * 8;
-            let v = readF64Le(ps, srcOff);
-            writeF32Le(pd, @i * 4, floatToF32(v));
-            i <- @i + 1
+          for (i = 0) {
+            if (i < n) {
+              let srcOff = logicalToElemOffset(a, i) * 8;
+              let v = readF64Le(ps, srcOff);
+              writeF32Le(pd, i * 4, floatToF32(v));
+              continue(i + 1)
+            } else ()
           }
         }
       })
@@ -818,12 +824,13 @@ pub def f32ToFloat64(a: NdArray Float32): NdArray Float = {
         if (a.contiguous) {
           f32ToF64Scoped(ps, a.offset * 4, pd, 0, n)
         } else {
-          let i = cell 0;
-          while (@i < n) {
-            let srcOff = logicalToElemOffset(a, @i) * 4;
-            let v = scalarReadLe(ps, srcOff);
-            scalarWriteLe(pd, @i * 8, f32ToFloat(v));
-            i <- @i + 1
+          for (i = 0) {
+            if (i < n) {
+              let srcOff = logicalToElemOffset(a, i) * 4;
+              let v = scalarReadLe(ps, srcOff);
+              scalarWriteLe(pd, i * 8, f32ToFloat(v));
+              continue(i + 1)
+            } else ()
           }
         }
       })
@@ -870,29 +877,24 @@ pub def (Scalar a) => getAt(a: NdArray a, idxs: List Int): Result a NumErr = {
   let ilen = std.control.len(idxs);
   if (ilen != r) Err(RankMismatch { expected: r, actual: ilen })
   else {
-    let off = cell a.offset;
-    let cur = cell idxs;
-    let k = cell 0;
-    let bad = cell None;
-    while (@k < r) {
-      match @cur {
-        Cons(idx, rest) -> {
-          let d = immArrayGet(a.shape, @k);
-          if (idx < 0 || idx >= d) {
-            bad <- Some(IndexOutOfBounds { index: intToI64(idx), dim: intToI64(d) });
-            k <- r
-          } else {
-            off <- @off + intToI64(idx) * immArrayGet(a.strides, @k);
-            cur <- rest;
-            k <- @k + 1
-          }
-        },
-        Nil -> k <- r,
-      }
+    let (off, bad) = for (k = 0, cur = idxs, off = a.offset, bad: Option NumErr = None) {
+      if (k < r) {
+        match cur {
+          Cons(idx, rest) -> {
+            let d = immArrayGet(a.shape, k);
+            if (idx < 0 || idx >= d) {
+              (off, Some(IndexOutOfBounds { index: intToI64(idx), dim: intToI64(d) }))
+            } else {
+              continue(k + 1, rest, off + intToI64(idx) * immArrayGet(a.strides, k), bad)
+            }
+          },
+          Nil -> (off, bad),
+        }
+      } else (off, bad)
     };
-    match @bad {
+    match bad {
       Some(e) -> Err(e),
-      None -> Ok(withForeignPtr(a.buf, (p) -> scalarReadLe(p, @off * intToI64(a.elemSize)))),
+      None -> Ok(withForeignPtr(a.buf, (p) -> scalarReadLe(p, off * intToI64(a.elemSize)))),
     }
   }
 }
@@ -903,12 +905,13 @@ pub def (Scalar a) => toList(a: NdArray a): List a = {
   let es64 = intToI64(a.elemSize);
   withForeignPtr(a.buf, (p) -> {
     let acc = cell Nil;
-    let i = cell (n - intToI64(1));
-    while (@i >= intToI64(0)) {
-      let off = logicalToElemOffset(a, @i) * es64;
-      let v: a = scalarReadLe(p, off);
-      acc <- Cons(v, @acc);
-      i <- @i - intToI64(1)
+    for (i = (n - intToI64(1))) {
+      if (i >= intToI64(0)) {
+        let off = logicalToElemOffset(a, i) * es64;
+        let v: a = scalarReadLe(p, off);
+        acc <- Cons(v, @acc);
+        continue(i - intToI64(1))
+      } else ()
     };
     @acc
   })
@@ -984,15 +987,14 @@ pub def sliceAxisStep(a: NdArray a, axis: Int, start: Int, stop: Int, step: Int)
         Some(newAxisStride) -> {
           let shMut = arrayNew(r, 0);
           let stMut = arrayNew(r, intToI64(0));
-          let k = cell 0;
-          let total = cell intToI64(1);
-          while (@k < r) {
-            let dk = if (@k == axis) newDim else immArrayGet(a.shape, @k);
-            let sk = if (@k == axis) newAxisStride else immArrayGet(a.strides, @k);
-            arraySet(shMut, @k, dk);
-            arraySet(stMut, @k, sk);
-            total <- @total * intToI64(dk);
-            k <- @k + 1
+          let total = for (k = 0, total = intToI64(1)) {
+            if (k < r) {
+              let dk = if (k == axis) newDim else immArrayGet(a.shape, k);
+              let sk = if (k == axis) newAxisStride else immArrayGet(a.strides, k);
+              arraySet(shMut, k, dk);
+              arraySet(stMut, k, sk);
+              continue(k + 1, total * intToI64(dk))
+            } else total
           };
           let sh = arrayFreeze(shMut);
           let st = arrayFreeze(stMut);
@@ -1002,7 +1004,7 @@ pub def sliceAxisStep(a: NdArray a, axis: Int, start: Int, stop: Int, step: Int)
             offset: newOff,
             shape: sh,
             strides: st,
-            numel: @total,
+            numel: total,
             elemSize: a.elemSize,
             contiguous: isRowMajorStrides(sh, st),
           })

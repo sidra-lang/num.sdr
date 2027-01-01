@@ -39,20 +39,22 @@ def (Scalar a) => binopImpl(a: NdArray a, b: NdArray a, f: (a, a) -> a): Result 
             if (a.contiguous && b.contiguous) {
               let offA = a.offset;
               let offB = b.offset;
-              let i = cell intToI64(0);
-              while (@i < n) {
-                let va: a = scalarReadLe(pa, (offA + @i) * es64);
-                let vb: a = scalarReadLe(pb, (offB + @i) * es64);
-                scalarWriteLe(pd, @i * es64, f(va, vb));
-                i <- @i + intToI64(1)
+              for (i = intToI64(0)) {
+                if (i < n) {
+                  let va: a = scalarReadLe(pa, (offA + i) * es64);
+                  let vb: a = scalarReadLe(pb, (offB + i) * es64);
+                  scalarWriteLe(pd, i * es64, f(va, vb));
+                  continue(i + intToI64(1))
+                } else ()
               }
             } else {
-              let i = cell intToI64(0);
-              while (@i < n) {
-                let va: a = scalarReadLe(pa, logicalToElemOffset(a, @i) * es64);
-                let vb: a = scalarReadLe(pb, logicalToElemOffset(b, @i) * es64);
-                scalarWriteLe(pd, @i * es64, f(va, vb));
-                i <- @i + intToI64(1)
+              for (i = intToI64(0)) {
+                if (i < n) {
+                  let va: a = scalarReadLe(pa, logicalToElemOffset(a, i) * es64);
+                  let vb: a = scalarReadLe(pb, logicalToElemOffset(b, i) * es64);
+                  scalarWriteLe(pd, i * es64, f(va, vb));
+                  continue(i + intToI64(1))
+                } else ()
               }
             }
           })
@@ -105,18 +107,20 @@ pub def (Scalar a, Scalar b) => mapElem(a: NdArray a, f: a -> b): NdArray b = {
       withForeignPtr(a.buf, (ps) -> {
         if (a.contiguous) {
           let offA = a.offset;
-          let i = cell intToI64(0);
-          while (@i < n) {
-            let v: a = scalarReadLe(ps, (offA + @i) * esIn64);
-            scalarWriteLe(pd, @i * esOut64, f(v));
-            i <- @i + intToI64(1)
+          for (i = intToI64(0)) {
+            if (i < n) {
+              let v: a = scalarReadLe(ps, (offA + i) * esIn64);
+              scalarWriteLe(pd, i * esOut64, f(v));
+              continue(i + intToI64(1))
+            } else ()
           }
         } else {
-          let i = cell intToI64(0);
-          while (@i < n) {
-            let v: a = scalarReadLe(ps, logicalToElemOffset(a, @i) * esIn64);
-            scalarWriteLe(pd, @i * esOut64, f(v));
-            i <- @i + intToI64(1)
+          for (i = intToI64(0)) {
+            if (i < n) {
+              let v: a = scalarReadLe(ps, logicalToElemOffset(a, i) * esIn64);
+              scalarWriteLe(pd, i * esOut64, f(v));
+              continue(i + intToI64(1))
+            } else ()
           }
         }
       })
@@ -175,20 +179,22 @@ def (Scalar a) => broadcastRowImpl(m: NdArray a, v: NdArray a, f: (a, a) -> a): 
       withForeignPtr(out.buf, (pd) ->
         withForeignPtr(m.buf, (pm) ->
           withForeignPtr(v.buf, (pv) -> {
-            let r = cell 0;
-            while (@r < rows) {
-              let r64 = intToI64(@r);
-              let mRow = m.offset + r64 * rs;
-              let dRow = r64 * cols64;
-              let c = cell 0;
-              while (@c < cols) {
-                let c64 = intToI64(@c);
-                let vm: a = scalarReadLe(pm, (mRow + c64 * cs) * es64);
-                let vv: a = scalarReadLe(pv, (v.offset + c64 * vs) * es64);
-                scalarWriteLe(pd, (dRow + c64) * es64, f(vm, vv));
-                c <- @c + 1
-              };
-              r <- @r + 1
+            for (r = 0) {
+              if (r < rows) {
+                let r64 = intToI64(r);
+                let mRow = m.offset + r64 * rs;
+                let dRow = r64 * cols64;
+                for (c = 0) {
+                  if (c < cols) {
+                    let c64 = intToI64(c);
+                    let vm: a = scalarReadLe(pm, (mRow + c64 * cs) * es64);
+                    let vv: a = scalarReadLe(pv, (v.offset + c64 * vs) * es64);
+                    scalarWriteLe(pd, (dRow + c64) * es64, f(vm, vv));
+                    continue(c + 1)
+                  } else ()
+                };
+                continue(r + 1)
+              } else ()
             }
           })
         )
@@ -217,20 +223,22 @@ def (Scalar a) => broadcastColImpl(m: NdArray a, v: NdArray a, f: (a, a) -> a): 
       withForeignPtr(out.buf, (pd) ->
         withForeignPtr(m.buf, (pm) ->
           withForeignPtr(v.buf, (pv) -> {
-            let r = cell 0;
-            while (@r < rows) {
-              let r64 = intToI64(@r);
-              let mRow = m.offset + r64 * rs;
-              let dRow = r64 * cols64;
-              let vv: a = scalarReadLe(pv, (v.offset + r64 * vs) * es64);
-              let c = cell 0;
-              while (@c < cols) {
-                let c64 = intToI64(@c);
-                let vm: a = scalarReadLe(pm, (mRow + c64 * cs) * es64);
-                scalarWriteLe(pd, (dRow + c64) * es64, f(vm, vv));
-                c <- @c + 1
-              };
-              r <- @r + 1
+            for (r = 0) {
+              if (r < rows) {
+                let r64 = intToI64(r);
+                let mRow = m.offset + r64 * rs;
+                let dRow = r64 * cols64;
+                let vv: a = scalarReadLe(pv, (v.offset + r64 * vs) * es64);
+                for (c = 0) {
+                  if (c < cols) {
+                    let c64 = intToI64(c);
+                    let vm: a = scalarReadLe(pm, (mRow + c64 * cs) * es64);
+                    scalarWriteLe(pd, (dRow + c64) * es64, f(vm, vv));
+                    continue(c + 1)
+                  } else ()
+                };
+                continue(r + 1)
+              } else ()
             }
           })
         )
@@ -270,15 +278,16 @@ pub def (Scalar a) => whereMask(mask: NdArray Bool, onTrue: NdArray a, onFalse: 
         withForeignPtr(mask.buf, (pm) ->
           withForeignPtr(onTrue.buf, (pt) ->
             withForeignPtr(onFalse.buf, (pf) -> {
-              let i = cell intToI64(0);
-              while (@i < n) {
-                let mOff = logicalToElemOffset(mask, @i);
-                let cond = sys.ffi.byteAt(sys.ffi.offset(pm, mOff), 0) != 0;
-                let v: a =
-                  if (cond) scalarReadLe(pt, logicalToElemOffset(onTrue, @i) * es64)
-                  else scalarReadLe(pf, logicalToElemOffset(onFalse, @i) * es64);
-                scalarWriteLe(pd, @i * es64, v);
-                i <- @i + intToI64(1)
+              for (i = intToI64(0)) {
+                if (i < n) {
+                  let mOff = logicalToElemOffset(mask, i);
+                  let cond = sys.ffi.byteAt(sys.ffi.offset(pm, mOff), 0) != 0;
+                  let v: a =
+                    if (cond) scalarReadLe(pt, logicalToElemOffset(onTrue, i) * es64)
+                    else scalarReadLe(pf, logicalToElemOffset(onFalse, i) * es64);
+                  scalarWriteLe(pd, i * es64, v);
+                  continue(i + intToI64(1))
+                } else ()
               }
             })
           )
@@ -299,23 +308,22 @@ pub def (Scalar a) => sum(a: NdArray a): Float = {
   let n = a.numel;
   let es64 = intToI64(a.elemSize);
   withForeignPtr(a.buf, (p) -> {
-    let acc = cell 0.0;
-    let i = cell intToI64(0);
     if (a.contiguous) {
       let offA = a.offset;
-      while (@i < n) {
-        let v: a = scalarReadLe(p, (offA + @i) * es64);
-        acc <- @acc + scalarToFloat64(v);
-        i <- @i + intToI64(1)
+      for (i = intToI64(0), acc = 0.0) {
+        if (i < n) {
+          let v: a = scalarReadLe(p, (offA + i) * es64);
+          continue(i + intToI64(1), acc + scalarToFloat64(v))
+        } else acc
       }
     } else {
-      while (@i < n) {
-        let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
-        acc <- @acc + scalarToFloat64(v);
-        i <- @i + intToI64(1)
+      for (i = intToI64(0), acc = 0.0) {
+        if (i < n) {
+          let v: a = scalarReadLe(p, logicalToElemOffset(a, i) * es64);
+          continue(i + intToI64(1), acc + scalarToFloat64(v))
+        } else acc
       }
-    };
-    @acc
+    }
   })
 }
 
@@ -324,11 +332,12 @@ pub def sumInt64(a: NdArray Int64): Int64 = {
   let n = a.numel;
   withForeignPtr(a.buf, (p) -> {
     let acc = cell intToI64(0);
-    let i = cell intToI64(0);
-    while (@i < n) {
-      let v = sys.ffi.readI64Le(p, logicalToElemOffset(a, @i) * intToI64(8));
-      acc <- @acc + v;
-      i <- @i + intToI64(1)
+    for (i = intToI64(0)) {
+      if (i < n) {
+        let v = sys.ffi.readI64Le(p, logicalToElemOffset(a, i) * intToI64(8));
+        acc <- @acc + v;
+        continue(i + intToI64(1))
+      } else ()
     };
     @acc
   })
@@ -352,12 +361,13 @@ pub def (Scalar a) => variance(a: NdArray a, dof: Dof): Float = {
     let es64 = intToI64(a.elemSize);
     let ss = withForeignPtr(a.buf, (p) -> {
       let acc = cell 0.0;
-      let i = cell intToI64(0);
-      while (@i < n) {
-        let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
-        let d = scalarToFloat64(v) - mu;
-        acc <- @acc + d * d;
-        i <- @i + intToI64(1)
+      for (i = intToI64(0)) {
+        if (i < n) {
+          let v: a = scalarReadLe(p, logicalToElemOffset(a, i) * es64);
+          let d = scalarToFloat64(v) - mu;
+          acc <- @acc + d * d;
+          continue(i + intToI64(1))
+        } else ()
       };
       @acc
     });
@@ -378,11 +388,12 @@ pub def (Real a) => minVal(a: NdArray a): Option a =
     let best = withForeignPtr(a.buf, (p) -> {
       let first: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(0)) * es64);
       let cur = cell first;
-      let i = cell intToI64(1);
-      while (@i < n) {
-        let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
-        cur <- realMin(@cur, v);
-        i <- @i + intToI64(1)
+      for (i = intToI64(1)) {
+        if (i < n) {
+          let v: a = scalarReadLe(p, logicalToElemOffset(a, i) * es64);
+          cur <- realMin(@cur, v);
+          continue(i + intToI64(1))
+        } else ()
       };
       @cur
     });
@@ -398,11 +409,12 @@ pub def (Real a) => maxVal(a: NdArray a): Option a =
     let best = withForeignPtr(a.buf, (p) -> {
       let first: a = scalarReadLe(p, logicalToElemOffset(a, intToI64(0)) * es64);
       let cur = cell first;
-      let i = cell intToI64(1);
-      while (@i < n) {
-        let v: a = scalarReadLe(p, logicalToElemOffset(a, @i) * es64);
-        cur <- realMax(@cur, v);
-        i <- @i + intToI64(1)
+      for (i = intToI64(1)) {
+        if (i < n) {
+          let v: a = scalarReadLe(p, logicalToElemOffset(a, i) * es64);
+          cur <- realMax(@cur, v);
+          continue(i + intToI64(1))
+        } else ()
       };
       @cur
     });
@@ -421,12 +433,13 @@ pub def (Scalar a) => dot(x: NdArray a, y: NdArray a): Result Float NumErr = {
     let res = withForeignPtr(x.buf, (px) ->
       withForeignPtr(y.buf, (py) -> {
         let acc = cell 0.0;
-        let i = cell intToI64(0);
-        while (@i < n) {
-          let vx: a = scalarReadLe(px, logicalToElemOffset(x, @i) * es64);
-          let vy: a = scalarReadLe(py, logicalToElemOffset(y, @i) * es64);
-          acc <- @acc + scalarToFloat64(vx) * scalarToFloat64(vy);
-          i <- @i + intToI64(1)
+        for (i = intToI64(0)) {
+          if (i < n) {
+            let vx: a = scalarReadLe(px, logicalToElemOffset(x, i) * es64);
+            let vy: a = scalarReadLe(py, logicalToElemOffset(y, i) * es64);
+            acc <- @acc + scalarToFloat64(vx) * scalarToFloat64(vy);
+            continue(i + intToI64(1))
+          } else ()
         };
         @acc
       })
@@ -449,18 +462,20 @@ pub def (Scalar a) => sumAxis2d(m: NdArray a, axis: Int): Result (NdArray Float)
       let out: MutNdArray Float = mutUninit([cols])?;
       withForeignPtr(out.buf, (pd) ->
         withForeignPtr(m.buf, (pm) -> {
-          let c = cell 0;
-          while (@c < cols) {
-            let c64 = intToI64(@c);
-            let acc = cell 0.0;
-            let r = cell 0;
-            while (@r < rows) {
-              let v: a = scalarReadLe(pm, (m.offset + intToI64(@r) * rs + c64 * cs) * es64);
-              acc <- @acc + scalarToFloat64(v);
-              r <- @r + 1
-            };
-            sys.ffi.writeF64Le(pd, c64 * intToI64(8), @acc);
-            c <- @c + 1
+          for (c = 0) {
+            if (c < cols) {
+              let c64 = intToI64(c);
+              let acc = cell 0.0;
+              for (r = 0) {
+                if (r < rows) {
+                  let v: a = scalarReadLe(pm, (m.offset + intToI64(r) * rs + c64 * cs) * es64);
+                  acc <- @acc + scalarToFloat64(v);
+                  continue(r + 1)
+                } else ()
+              };
+              sys.ffi.writeF64Le(pd, c64 * intToI64(8), @acc);
+              continue(c + 1)
+            } else ()
           }
         })
       );
@@ -469,18 +484,20 @@ pub def (Scalar a) => sumAxis2d(m: NdArray a, axis: Int): Result (NdArray Float)
       let out: MutNdArray Float = mutUninit([rows])?;
       withForeignPtr(out.buf, (pd) ->
         withForeignPtr(m.buf, (pm) -> {
-          let r = cell 0;
-          while (@r < rows) {
-            let r64 = intToI64(@r);
-            let acc = cell 0.0;
-            let c = cell 0;
-            while (@c < cols) {
-              let v: a = scalarReadLe(pm, (m.offset + r64 * rs + intToI64(@c) * cs) * es64);
-              acc <- @acc + scalarToFloat64(v);
-              c <- @c + 1
-            };
-            sys.ffi.writeF64Le(pd, r64 * intToI64(8), @acc);
-            r <- @r + 1
+          for (r = 0) {
+            if (r < rows) {
+              let r64 = intToI64(r);
+              let acc = cell 0.0;
+              for (c = 0) {
+                if (c < cols) {
+                  let v: a = scalarReadLe(pm, (m.offset + r64 * rs + intToI64(c) * cs) * es64);
+                  acc <- @acc + scalarToFloat64(v);
+                  continue(c + 1)
+                } else ()
+              };
+              sys.ffi.writeF64Le(pd, r64 * intToI64(8), @acc);
+              continue(r + 1)
+            } else ()
           }
         })
       );

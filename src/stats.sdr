@@ -41,13 +41,14 @@ pub def (Scalar a) => nanCount(a: NdArray a): Int64 = {
   let baseOff = a.offset;
   withForeignPtr(a.buf, (p) -> {
     let cnt = cell intToI64(0);
-    let i = cell intToI64(0);
-    while (@i < n) {
-      let elemOff = if (contig) baseOff + @i else logicalToElemOffset(a, @i);
-      let v: a = scalarReadLe(p, elemOff * es64);
-      let f = scalarToFloat64(v);
-      if (isFinite64(f)) cnt <- @cnt + intToI64(1) else ();
-      i <- @i + intToI64(1)
+    for (i = intToI64(0)) {
+      if (i < n) {
+        let elemOff = if (contig) baseOff + i else logicalToElemOffset(a, i);
+        let v: a = scalarReadLe(p, elemOff * es64);
+        let f = scalarToFloat64(v);
+        if (isFinite64(f)) cnt <- @cnt + intToI64(1) else ();
+        continue(i + intToI64(1))
+      } else ()
     };
     @cnt
   })
@@ -61,13 +62,14 @@ pub def (Scalar a) => nanSum(a: NdArray a): Float = {
   let baseOff = a.offset;
   withForeignPtr(a.buf, (p) -> {
     let acc = cell 0.0;
-    let i = cell intToI64(0);
-    while (@i < n) {
-      let elemOff = if (contig) baseOff + @i else logicalToElemOffset(a, @i);
-      let v: a = scalarReadLe(p, elemOff * es64);
-      let f = scalarToFloat64(v);
-      if (isFinite64(f)) acc <- @acc + f else ();
-      i <- @i + intToI64(1)
+    for (i = intToI64(0)) {
+      if (i < n) {
+        let elemOff = if (contig) baseOff + i else logicalToElemOffset(a, i);
+        let v: a = scalarReadLe(p, elemOff * es64);
+        let f = scalarToFloat64(v);
+        if (isFinite64(f)) acc <- @acc + f else ();
+        continue(i + intToI64(1))
+      } else ()
     };
     @acc
   })
@@ -82,16 +84,17 @@ pub def (Scalar a) => nanMean(a: NdArray a): Float = {
   withForeignPtr(a.buf, (p) -> {
     let acc = cell 0.0;
     let cnt = cell intToI64(0);
-    let i = cell intToI64(0);
-    while (@i < n) {
-      let elemOff = if (contig) baseOff + @i else logicalToElemOffset(a, @i);
-      let v: a = scalarReadLe(p, elemOff * es64);
-      let f = scalarToFloat64(v);
-      if (isFinite64(f)) {
-        acc <- @acc + f;
-        cnt <- @cnt + intToI64(1)
-      } else ();
-      i <- @i + intToI64(1)
+    for (i = intToI64(0)) {
+      if (i < n) {
+        let elemOff = if (contig) baseOff + i else logicalToElemOffset(a, i);
+        let v: a = scalarReadLe(p, elemOff * es64);
+        let f = scalarToFloat64(v);
+        if (isFinite64(f)) {
+          acc <- @acc + f;
+          cnt <- @cnt + intToI64(1)
+        } else ();
+        continue(i + intToI64(1))
+      } else ()
     };
     if (@cnt == intToI64(0)) nan64() else @acc / i64ToFloat(@cnt)
   })
@@ -109,17 +112,18 @@ pub def (Scalar a) => nanVar(a: NdArray a, dof: Dof): Float = {
     let (ss, cnt) = withForeignPtr(a.buf, (p) -> {
       let acc = cell 0.0;
       let c = cell intToI64(0);
-      let i = cell intToI64(0);
-      while (@i < n) {
-        let elemOff = if (contig) baseOff + @i else logicalToElemOffset(a, @i);
-        let v: a = scalarReadLe(p, elemOff * es64);
-        let f = scalarToFloat64(v);
-        if (isFinite64(f)) {
-          let d = f - mu;
-          acc <- @acc + d * d;
-          c <- @c + intToI64(1)
-        } else ();
-        i <- @i + intToI64(1)
+      for (i = intToI64(0)) {
+        if (i < n) {
+          let elemOff = if (contig) baseOff + i else logicalToElemOffset(a, i);
+          let v: a = scalarReadLe(p, elemOff * es64);
+          let f = scalarToFloat64(v);
+          if (isFinite64(f)) {
+            let d = f - mu;
+            acc <- @acc + d * d;
+            c <- @c + intToI64(1)
+          } else ();
+          continue(i + intToI64(1))
+        } else ()
       };
       (@acc, @c)
     });
@@ -144,18 +148,19 @@ pub def (Scalar a) => nanMin(a: NdArray a): Option Float = {
   withForeignPtr(a.buf, (p) -> {
     let found = cell false;
     let best = cell 0.0;
-    let i = cell intToI64(0);
-    while (@i < n) {
-      let elemOff = if (contig) baseOff + @i else logicalToElemOffset(a, @i);
-      let v: a = scalarReadLe(p, elemOff * es64);
-      let f = scalarToFloat64(v);
-      if (isFinite64(f)) {
-        if (!@found || f < @best) {
-          best <- f;
-          found <- true
-        } else ()
-      } else ();
-      i <- @i + intToI64(1)
+    for (i = intToI64(0)) {
+      if (i < n) {
+        let elemOff = if (contig) baseOff + i else logicalToElemOffset(a, i);
+        let v: a = scalarReadLe(p, elemOff * es64);
+        let f = scalarToFloat64(v);
+        if (isFinite64(f)) {
+          if (!@found || f < @best) {
+            best <- f;
+            found <- true
+          } else ()
+        } else ();
+        continue(i + intToI64(1))
+      } else ()
     };
     if (@found) Some(@best) else None
   })
@@ -170,18 +175,19 @@ pub def (Scalar a) => nanMax(a: NdArray a): Option Float = {
   withForeignPtr(a.buf, (p) -> {
     let found = cell false;
     let best = cell 0.0;
-    let i = cell intToI64(0);
-    while (@i < n) {
-      let elemOff = if (contig) baseOff + @i else logicalToElemOffset(a, @i);
-      let v: a = scalarReadLe(p, elemOff * es64);
-      let f = scalarToFloat64(v);
-      if (isFinite64(f)) {
-        if (!@found || f > @best) {
-          best <- f;
-          found <- true
-        } else ()
-      } else ();
-      i <- @i + intToI64(1)
+    for (i = intToI64(0)) {
+      if (i < n) {
+        let elemOff = if (contig) baseOff + i else logicalToElemOffset(a, i);
+        let v: a = scalarReadLe(p, elemOff * es64);
+        let f = scalarToFloat64(v);
+        if (isFinite64(f)) {
+          if (!@found || f > @best) {
+            best <- f;
+            found <- true
+          } else ()
+        } else ();
+        continue(i + intToI64(1))
+      } else ()
     };
     if (@found) Some(@best) else None
   })
@@ -210,31 +216,26 @@ def valBefore(a: Float, b: Float, ord: Order): Bool = {
 }
 
 def siftDownF64(p: local Ptr, start: Int64, endIdx: Int64, ord: Order): Void = {
-  let root = cell start;
-  let done = cell false;
-  while (!@done) {
-    let child = @root * intToI64(2) + intToI64(1);
-    if (child > endIdx) {
-      done <- true
-    } else {
-      let swapIdx = cell @root;
-      let vr = sys.ffi.readF64Le(p, @swapIdx * intToI64(8));
+  for (root = start) {
+    let child = root * intToI64(2) + intToI64(1);
+    if (child > endIdx) ()
+    else {
+      let vr = sys.ffi.readF64Le(p, root * intToI64(8));
       let vc = sys.ffi.readF64Le(p, child * intToI64(8));
-      if (valBefore(vr, vc, ord)) swapIdx <- child else ();
+      let swap0 = if (valBefore(vr, vc, ord)) child else root;
       let right = child + intToI64(1);
-      if (right <= endIdx) {
-        let vs = sys.ffi.readF64Le(p, @swapIdx * intToI64(8));
+      let swapIdx = if (right <= endIdx) {
+        let vs = sys.ffi.readF64Le(p, swap0 * intToI64(8));
         let vr2 = sys.ffi.readF64Le(p, right * intToI64(8));
-        if (valBefore(vs, vr2, ord)) swapIdx <- right else ()
-      } else ();
-      if (@swapIdx == @root) {
-        done <- true
-      } else {
-        let tmp = sys.ffi.readF64Le(p, @root * intToI64(8));
-        let sw = sys.ffi.readF64Le(p, @swapIdx * intToI64(8));
-        sys.ffi.writeF64Le(p, @root * intToI64(8), sw);
-        sys.ffi.writeF64Le(p, @swapIdx * intToI64(8), tmp);
-        root <- @swapIdx
+        if (valBefore(vs, vr2, ord)) right else swap0
+      } else swap0;
+      if (swapIdx == root) ()
+      else {
+        let tmp = sys.ffi.readF64Le(p, root * intToI64(8));
+        let sw = sys.ffi.readF64Le(p, swapIdx * intToI64(8));
+        sys.ffi.writeF64Le(p, root * intToI64(8), sw);
+        sys.ffi.writeF64Le(p, swapIdx * intToI64(8), tmp);
+        continue(swapIdx)
       }
     }
   }
@@ -243,19 +244,22 @@ def siftDownF64(p: local Ptr, start: Int64, endIdx: Int64, ord: Order): Void = {
 def sortBufF64InPlace(p: local Ptr, n: Int64, ord: Order): Void =
   if (n <= intToI64(1)) ()
   else {
-    let start = cell ((n - intToI64(2)) / intToI64(2));
-    while (@start >= intToI64(0)) {
-      siftDownF64(p, @start, n - intToI64(1), ord);
-      start <- @start - intToI64(1)
+    for (start = ((n - intToI64(2)) / intToI64(2))) {
+      if (start >= intToI64(0)) {
+        siftDownF64(p, start, n - intToI64(1), ord);
+        continue(start - intToI64(1))
+      } else ()
     };
-    let endIdx = cell (n - intToI64(1));
-    while (@endIdx > intToI64(0)) {
-      let v0 = sys.ffi.readF64Le(p, intToI64(0));
-      let ve = sys.ffi.readF64Le(p, @endIdx * intToI64(8));
-      sys.ffi.writeF64Le(p, @endIdx * intToI64(8), v0);
-      sys.ffi.writeF64Le(p, intToI64(0), ve);
-      endIdx <- @endIdx - intToI64(1);
-      siftDownF64(p, intToI64(0), @endIdx, ord)
+    for (endIdx = n - intToI64(1)) {
+      if (endIdx > intToI64(0)) {
+        let v0 = sys.ffi.readF64Le(p, intToI64(0));
+        let ve = sys.ffi.readF64Le(p, endIdx * intToI64(8));
+        sys.ffi.writeF64Le(p, endIdx * intToI64(8), v0);
+        sys.ffi.writeF64Le(p, intToI64(0), ve);
+        let nextEnd = endIdx - intToI64(1);
+        siftDownF64(p, intToI64(0), nextEnd, ord);
+        continue(nextEnd)
+      } else ()
     }
   }
 
@@ -276,31 +280,26 @@ def idxBefore(valsP: local Ptr, iA: Int, iB: Int, ord: Order, nonFiniteLast: Boo
 }
 
 def siftDownIdx(valsP: local Ptr, idxP: local Ptr, start: Int64, endIdx: Int64, ord: Order, nonFiniteLast: Bool): Void = {
-  let root = cell start;
-  let done = cell false;
-  while (!@done) {
-    let child = @root * intToI64(2) + intToI64(1);
-    if (child > endIdx) {
-      done <- true
-    } else {
-      let swapPos = cell @root;
-      let idxR = readIdxAt(idxP, @swapPos);
+  for (root = start) {
+    let child = root * intToI64(2) + intToI64(1);
+    if (child > endIdx) ()
+    else {
+      let idxR = readIdxAt(idxP, root);
       let idxC = readIdxAt(idxP, child);
-      if (idxBefore(valsP, idxR, idxC, ord, nonFiniteLast)) swapPos <- child else ();
+      let swap0 = if (idxBefore(valsP, idxR, idxC, ord, nonFiniteLast)) child else root;
       let right = child + intToI64(1);
-      if (right <= endIdx) {
-        let idxS = readIdxAt(idxP, @swapPos);
+      let swapPos = if (right <= endIdx) {
+        let idxS = readIdxAt(idxP, swap0);
         let idxR2 = readIdxAt(idxP, right);
-        if (idxBefore(valsP, idxS, idxR2, ord, nonFiniteLast)) swapPos <- right else ()
-      } else ();
-      if (@swapPos == @root) {
-        done <- true
-      } else {
-        let tmp = readIdxAt(idxP, @root);
-        let sw = readIdxAt(idxP, @swapPos);
-        writeIdxAt(idxP, @root, sw);
-        writeIdxAt(idxP, @swapPos, tmp);
-        root <- @swapPos
+        if (idxBefore(valsP, idxS, idxR2, ord, nonFiniteLast)) right else swap0
+      } else swap0;
+      if (swapPos == root) ()
+      else {
+        let tmp = readIdxAt(idxP, root);
+        let sw = readIdxAt(idxP, swapPos);
+        writeIdxAt(idxP, root, sw);
+        writeIdxAt(idxP, swapPos, tmp);
+        continue(swapPos)
       }
     }
   }
@@ -308,26 +307,30 @@ def siftDownIdx(valsP: local Ptr, idxP: local Ptr, start: Int64, endIdx: Int64, 
 
 def argsortBufF64(valsP: local Ptr, idxP: local Ptr, n: Int, ord: Order, nonFiniteLast: Bool): Void = {
   let n64 = intToI64(n);
-  let i = cell intToI64(0);
-  while (@i < n64) {
-    writeIdxAt(idxP, @i, i64ToInt(@i));
-    i <- @i + intToI64(1)
+  for (i = intToI64(0)) {
+    if (i < n64) {
+      writeIdxAt(idxP, i, i64ToInt(i));
+      continue(i + intToI64(1))
+    } else ()
   };
   if (n64 <= intToI64(1)) ()
   else {
-    let start = cell ((n64 - intToI64(2)) / intToI64(2));
-    while (@start >= intToI64(0)) {
-      siftDownIdx(valsP, idxP, @start, n64 - intToI64(1), ord, nonFiniteLast);
-      start <- @start - intToI64(1)
+    for (start = ((n64 - intToI64(2)) / intToI64(2))) {
+      if (start >= intToI64(0)) {
+        siftDownIdx(valsP, idxP, start, n64 - intToI64(1), ord, nonFiniteLast);
+        continue(start - intToI64(1))
+      } else ()
     };
-    let endIdx = cell (n64 - intToI64(1));
-    while (@endIdx > intToI64(0)) {
-      let i0 = readIdxAt(idxP, intToI64(0));
-      let ie = readIdxAt(idxP, @endIdx);
-      writeIdxAt(idxP, @endIdx, i0);
-      writeIdxAt(idxP, intToI64(0), ie);
-      endIdx <- @endIdx - intToI64(1);
-      siftDownIdx(valsP, idxP, intToI64(0), @endIdx, ord, nonFiniteLast)
+    for (endIdx = n64 - intToI64(1)) {
+      if (endIdx > intToI64(0)) {
+        let i0 = readIdxAt(idxP, intToI64(0));
+        let ie = readIdxAt(idxP, endIdx);
+        writeIdxAt(idxP, endIdx, i0);
+        writeIdxAt(idxP, intToI64(0), ie);
+        let nextEnd = endIdx - intToI64(1);
+        siftDownIdx(valsP, idxP, intToI64(0), nextEnd, ord, nonFiniteLast);
+        continue(nextEnd)
+      } else ()
     }
   }
 }
@@ -341,11 +344,12 @@ pub def sort(a: NdArray Float, ord: Order): Result (NdArray Float) NumErr = {
     let st = immArrayGet(a.strides, 0);
     withForeignPtr(out.buf, (pd) ->
       withForeignPtr(a.buf, (ps) -> {
-        let i = cell 0;
-        while (@i < n) {
-          let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@i) * st) * intToI64(8));
-          sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), v);
-          i <- @i + 1
+        for (i = 0) {
+          if (i < n) {
+            let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(i) * st) * intToI64(8));
+            sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), v);
+            continue(i + 1)
+          } else ()
         };
         sortBufF64InPlace(pd, intToI64(n), ord)
       })
@@ -365,11 +369,12 @@ pub def argsort(a: NdArray Float, ord: Order): Result (NdArray Int) NumErr = {
     withForeignPtr(vals, (pv) ->
       withForeignPtr(out.buf, (pi) ->
         withForeignPtr(a.buf, (ps) -> {
-          let i = cell 0;
-          while (@i < n) {
-            let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@i) * st) * intToI64(8));
-            sys.ffi.writeF64Le(pv, intToI64(@i) * intToI64(8), v);
-            i <- @i + 1
+          for (i = 0) {
+            if (i < n) {
+              let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(i) * st) * intToI64(8));
+              sys.ffi.writeF64Le(pv, intToI64(i) * intToI64(8), v);
+              continue(i + 1)
+            } else ()
           };
           argsortBufF64(pv, pi, n, ord, false)
         })
@@ -394,14 +399,15 @@ pub def quantile(a: NdArray Float, q: Float): Result Float NumErr = {
     let res = withForeignPtr(scratch, (pd) ->
       withForeignPtr(a.buf, (ps) -> {
         let cnt = cell intToI64(0);
-        let i = cell intToI64(0);
-        while (@i < n) {
-          let v = sys.ffi.readF64Le(ps, logicalToElemOffset(a, @i) * intToI64(8));
-          if (isFinite64(v)) {
-            sys.ffi.writeF64Le(pd, @cnt * intToI64(8), v);
-            cnt <- @cnt + intToI64(1)
-          } else ();
-          i <- @i + intToI64(1)
+        for (i = intToI64(0)) {
+          if (i < n) {
+            let v = sys.ffi.readF64Le(ps, logicalToElemOffset(a, i) * intToI64(8));
+            if (isFinite64(v)) {
+              sys.ffi.writeF64Le(pd, @cnt * intToI64(8), v);
+              cnt <- @cnt + intToI64(1)
+            } else ();
+            continue(i + intToI64(1))
+          } else ()
         };
         let m = @cnt;
         if (m == intToI64(0)) nan64()
@@ -438,43 +444,45 @@ def rankRawBuf(valsP: local Ptr, idxP: local Ptr, outP: local Ptr, n: Int, tie: 
   // nonFiniteLast = true guarantees all finite elements sit in [0..nv) even when -Inf is present
   argsortBufF64(valsP, idxP, n, Asc, true);
   let n64 = intToI64(n);
-  let nValid = cell intToI64(0);
-  while (@nValid < n64 && isFinite64(sys.ffi.readF64Le(valsP, intToI64(readIdxAt(idxP, @nValid)) * intToI64(8)))) {
-    nValid <- @nValid + intToI64(1)
+  let nv = for (nValid = intToI64(0)) {
+    if (nValid < n64 && isFinite64(sys.ffi.readF64Le(valsP, intToI64(readIdxAt(idxP, nValid)) * intToI64(8)))) {
+      continue(nValid + intToI64(1))
+    } else nValid
   };
-  let nv = @nValid;
   let nvF = i64ToFloat(nv);
-  let k = cell intToI64(0);
-  while (@k < nv) {
-    let start = @k;
-    let vStart = sys.ffi.readF64Le(valsP, intToI64(readIdxAt(idxP, start)) * intToI64(8));
-    let stop = cell (start + intToI64(1));
-    while (@stop < nv && sys.ffi.readF64Le(valsP, intToI64(readIdxAt(idxP, @stop)) * intToI64(8)) == vStart) {
-      stop <- @stop + intToI64(1)
-    };
-    let endRun = @stop;
-    // Compute in Float to prevent Int32 overflow on large tie runs
-    let avgRank = (i64ToFloat(start) + i64ToFloat(endRun) + 1.0) * 0.5;
-    let minRank = i64ToFloat(start) + 1.0;
-    let j = cell start;
-    while (@j < endRun) {
-      let origIdx = readIdxAt(idxP, @j);
-      let r = match tie {
-        TieAvg -> avgRank,
-        TieMin -> minRank,
-        TieFirst -> i64ToFloat(@j) + 1.0,
+  for (start = intToI64(0)) {
+    if (start < nv) {
+      let vStart = sys.ffi.readF64Le(valsP, intToI64(readIdxAt(idxP, start)) * intToI64(8));
+      let endRun = for (stop = start + intToI64(1)) {
+        if (stop < nv && sys.ffi.readF64Le(valsP, intToI64(readIdxAt(idxP, stop)) * intToI64(8)) == vStart) {
+          continue(stop + intToI64(1))
+        } else stop
       };
-      let outVal = if (asPct) r / nvF else r;
-      sys.ffi.writeF64Le(outP, intToI64(origIdx) * intToI64(8), outVal);
-      j <- @j + intToI64(1)
-    };
-    k <- endRun
+      // Compute in Float to prevent Int32 overflow on large tie runs
+      let avgRank = (i64ToFloat(start) + i64ToFloat(endRun) + 1.0) * 0.5;
+      let minRank = i64ToFloat(start) + 1.0;
+      for (j = start) {
+        if (j < endRun) {
+          let origIdx = readIdxAt(idxP, j);
+          let r = match tie {
+            TieAvg -> avgRank,
+            TieMin -> minRank,
+            TieFirst -> i64ToFloat(j) + 1.0,
+          };
+          let outVal = if (asPct) r / nvF else r;
+          sys.ffi.writeF64Le(outP, intToI64(origIdx) * intToI64(8), outVal);
+          continue(j + intToI64(1))
+        } else ()
+      };
+      continue(endRun)
+    } else ()
   };
-  let m = cell nv;
-  while (@m < n64) {
-    let origIdx = readIdxAt(idxP, @m);
-    sys.ffi.writeF64Le(outP, intToI64(origIdx) * intToI64(8), nan64());
-    m <- @m + intToI64(1)
+  for (m = nv) {
+    if (m < n64) {
+      let origIdx = readIdxAt(idxP, m);
+      sys.ffi.writeF64Le(outP, intToI64(origIdx) * intToI64(8), nan64());
+      continue(m + intToI64(1))
+    } else ()
   }
 }
 
@@ -491,11 +499,12 @@ pub def rank(a: NdArray Float, tie: TieMethod): Result (NdArray Float) NumErr = 
       withForeignPtr(idxs, (pi) ->
         withForeignPtr(out.buf, (po) ->
           withForeignPtr(a.buf, (ps) -> {
-            let i = cell 0;
-            while (@i < n) {
-              let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@i) * st) * intToI64(8));
-              sys.ffi.writeF64Le(pv, intToI64(@i) * intToI64(8), v);
-              i <- @i + 1
+            for (i = 0) {
+              if (i < n) {
+                let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(i) * st) * intToI64(8));
+                sys.ffi.writeF64Le(pv, intToI64(i) * intToI64(8), v);
+                continue(i + 1)
+              } else ()
             };
             rankRawBuf(pv, pi, po, n, tie, false)
           })
@@ -519,11 +528,12 @@ pub def pctRank(a: NdArray Float, tie: TieMethod): Result (NdArray Float) NumErr
       withForeignPtr(idxs, (pi) ->
         withForeignPtr(out.buf, (po) ->
           withForeignPtr(a.buf, (ps) -> {
-            let i = cell 0;
-            while (@i < n) {
-              let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@i) * st) * intToI64(8));
-              sys.ffi.writeF64Le(pv, intToI64(@i) * intToI64(8), v);
-              i <- @i + 1
+            for (i = 0) {
+              if (i < n) {
+                let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(i) * st) * intToI64(8));
+                sys.ffi.writeF64Le(pv, intToI64(i) * intToI64(8), v);
+                continue(i + 1)
+              } else ()
             };
             rankRawBuf(pv, pi, po, n, tie, true)
           })
@@ -555,23 +565,24 @@ pub def corr(x: NdArray Float, y: NdArray Float): Result Float NumErr = {
         let minY = cell 0.0;
         let maxY = cell 0.0;
         let cnt = cell 0;
-        let i = cell 0;
-        while (@i < n) {
-          let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@i) * sx) * intToI64(8));
-          let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@i) * sy) * intToI64(8));
-          if (isFinite64(vx) && isFinite64(vy)) {
-            if (@cnt == 0) {
-              minX <- vx; maxX <- vx;
-              minY <- vy; maxY <- vy
-            } else {
-              if (vx < @minX) minX <- vx else ();
-              if (vx > @maxX) maxX <- vx else ();
-              if (vy < @minY) minY <- vy else ();
-              if (vy > @maxY) maxY <- vy else ()
-            };
-            cnt <- @cnt + 1
-          } else ();
-          i <- @i + 1
+        for (i = 0) {
+          if (i < n) {
+            let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(i) * sx) * intToI64(8));
+            let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(i) * sy) * intToI64(8));
+            if (isFinite64(vx) && isFinite64(vy)) {
+              if (@cnt == 0) {
+                minX <- vx; maxX <- vx;
+                minY <- vy; maxY <- vy
+              } else {
+                if (vx < @minX) minX <- vx else ();
+                if (vx > @maxX) maxX <- vx else ();
+                if (vy < @minY) minY <- vy else ();
+                if (vy > @maxY) maxY <- vy else ()
+              };
+              cnt <- @cnt + 1
+            } else ();
+            continue(i + 1)
+          } else ()
         };
         if (@cnt < 2 || @minX == @maxX || @minY == @maxY) nan64()
         else {
@@ -589,15 +600,16 @@ pub def corr(x: NdArray Float, y: NdArray Float): Result Float NumErr = {
           // Pass 2: mean of normalized values (all in [-1, 1])
           let sumU = cell 0.0;
           let sumV = cell 0.0;
-          let j = cell 0;
-          while (@j < n) {
-            let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@j) * sx) * intToI64(8));
-            let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@j) * sy) * intToI64(8));
-            if (isFinite64(vx) && isFinite64(vy)) {
-              sumU <- @sumU + (vx - shiftX) / scaleX;
-              sumV <- @sumV + (vy - shiftY) / scaleY
-            } else ();
-            j <- @j + 1
+          for (j = 0) {
+            if (j < n) {
+              let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(j) * sx) * intToI64(8));
+              let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(j) * sy) * intToI64(8));
+              if (isFinite64(vx) && isFinite64(vy)) {
+                sumU <- @sumU + (vx - shiftX) / scaleX;
+                sumV <- @sumV + (vy - shiftY) / scaleY
+              } else ();
+              continue(j + 1)
+            } else ()
           };
           let muU = @sumU / intToFloat(@cnt);
           let muV = @sumV / intToFloat(@cnt);
@@ -605,18 +617,19 @@ pub def corr(x: NdArray Float, y: NdArray Float): Result Float NumErr = {
           let cov = cell 0.0;
           let uu = cell 0.0;
           let vv = cell 0.0;
-          let k = cell 0;
-          while (@k < n) {
-            let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@k) * sx) * intToI64(8));
-            let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@k) * sy) * intToI64(8));
-            if (isFinite64(vx) && isFinite64(vy)) {
-              let du = (vx - shiftX) / scaleX - muU;
-              let dv = (vy - shiftY) / scaleY - muV;
-              cov <- @cov + du * dv;
-              uu <- @uu + du * du;
-              vv <- @vv + dv * dv
-            } else ();
-            k <- @k + 1
+          for (k = 0) {
+            if (k < n) {
+              let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(k) * sx) * intToI64(8));
+              let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(k) * sy) * intToI64(8));
+              if (isFinite64(vx) && isFinite64(vy)) {
+                let du = (vx - shiftX) / scaleX - muU;
+                let dv = (vy - shiftY) / scaleY - muV;
+                cov <- @cov + du * dv;
+                uu <- @uu + du * du;
+                vv <- @vv + dv * dv
+              } else ();
+              continue(k + 1)
+            } else ()
           };
           let denom = sqrt(@uu) * sqrt(@vv);
           if (denom <= 0.0) nan64() else @cov / denom
@@ -643,18 +656,19 @@ pub def rankCorr(x: NdArray Float, y: NdArray Float): Result Float NumErr = {
       withForeignPtr(ym.buf, (pym) ->
         withForeignPtr(x.buf, (px) ->
           withForeignPtr(y.buf, (py) -> {
-            let i = cell 0;
-            while (@i < n) {
-              let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@i) * sx) * intToI64(8));
-              let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@i) * sy) * intToI64(8));
-              if (isFinite64(vx) && isFinite64(vy)) {
-                sys.ffi.writeF64Le(pxm, intToI64(@i) * intToI64(8), vx);
-                sys.ffi.writeF64Le(pym, intToI64(@i) * intToI64(8), vy)
-              } else {
-                sys.ffi.writeF64Le(pxm, intToI64(@i) * intToI64(8), nan64());
-                sys.ffi.writeF64Le(pym, intToI64(@i) * intToI64(8), nan64())
-              };
-              i <- @i + 1
+            for (i = 0) {
+              if (i < n) {
+                let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(i) * sx) * intToI64(8));
+                let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(i) * sy) * intToI64(8));
+                if (isFinite64(vx) && isFinite64(vy)) {
+                  sys.ffi.writeF64Le(pxm, intToI64(i) * intToI64(8), vx);
+                  sys.ffi.writeF64Le(pym, intToI64(i) * intToI64(8), vy)
+                } else {
+                  sys.ffi.writeF64Le(pxm, intToI64(i) * intToI64(8), nan64());
+                  sys.ffi.writeF64Le(pym, intToI64(i) * intToI64(8), nan64())
+                };
+                continue(i + 1)
+              } else ()
             }
           })
         )
@@ -682,31 +696,34 @@ pub def demeanRows(m: NdArray Float): Result (NdArray Float) NumErr = {
     let out: MutNdArray Float = mutUninit([rows, cols])?;
     withForeignPtr(out.buf, (pd) ->
       withForeignPtr(m.buf, (pm) -> {
-        let r = cell 0;
-        while (@r < rows) {
-          let r64 = intToI64(@r);
-          let rowBase = m.offset + r64 * rs;
-          let s = cell 0.0;
-          let cnt = cell 0;
-          let c = cell 0;
-          while (@c < cols) {
-            let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(@c) * cs) * intToI64(8));
-            if (isFinite64(v)) {
-              s <- @s + v;
-              cnt <- @cnt + 1
-            } else ();
-            c <- @c + 1
-          };
-          let mu = if (@cnt > 0) @s / intToFloat(@cnt) else nan64();
-          let dBase = r64 * cols64;
-          let c2 = cell 0;
-          while (@c2 < cols) {
-            let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(@c2) * cs) * intToI64(8));
-            let ov = if (isFinite64(v) && isFinite64(mu)) v - mu else nan64();
-            sys.ffi.writeF64Le(pd, (dBase + intToI64(@c2)) * intToI64(8), ov);
-            c2 <- @c2 + 1
-          };
-          r <- @r + 1
+        for (r = 0) {
+          if (r < rows) {
+            let r64 = intToI64(r);
+            let rowBase = m.offset + r64 * rs;
+            let s = cell 0.0;
+            let cnt = cell 0;
+            for (c = 0) {
+              if (c < cols) {
+                let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(c) * cs) * intToI64(8));
+                if (isFinite64(v)) {
+                  s <- @s + v;
+                  cnt <- @cnt + 1
+                } else ();
+                continue(c + 1)
+              } else ()
+            };
+            let mu = if (@cnt > 0) @s / intToFloat(@cnt) else nan64();
+            let dBase = r64 * cols64;
+            for (c2 = 0) {
+              if (c2 < cols) {
+                let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(c2) * cs) * intToI64(8));
+                let ov = if (isFinite64(v) && isFinite64(mu)) v - mu else nan64();
+                sys.ffi.writeF64Le(pd, (dBase + intToI64(c2)) * intToI64(8), ov);
+                continue(c2 + 1)
+              } else ()
+            };
+            continue(r + 1)
+          } else ()
         }
       })
     );
@@ -726,45 +743,49 @@ pub def zscoreRows(m: NdArray Float, dof: Dof): Result (NdArray Float) NumErr = 
     let out: MutNdArray Float = mutUninit([rows, cols])?;
     withForeignPtr(out.buf, (pd) ->
       withForeignPtr(m.buf, (pm) -> {
-        let r = cell 0;
-        while (@r < rows) {
-          let r64 = intToI64(@r);
-          let rowBase = m.offset + r64 * rs;
-          let s = cell 0.0;
-          let cnt = cell 0;
-          let c = cell 0;
-          while (@c < cols) {
-            let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(@c) * cs) * intToI64(8));
-            if (isFinite64(v)) {
-              s <- @s + v;
-              cnt <- @cnt + 1
+        for (r = 0) {
+          if (r < rows) {
+            let r64 = intToI64(r);
+            let rowBase = m.offset + r64 * rs;
+            let s = cell 0.0;
+            let cnt = cell 0;
+            for (c = 0) {
+              if (c < cols) {
+                let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(c) * cs) * intToI64(8));
+                if (isFinite64(v)) {
+                  s <- @s + v;
+                  cnt <- @cnt + 1
+                } else ();
+                continue(c + 1)
+              } else ()
+            };
+            let denom = match dof { Pop -> @cnt, Sample -> @cnt - 1 };
+            let mu = if (@cnt > 0) @s / intToFloat(@cnt) else nan64();
+            let ss = cell 0.0;
+            if (denom > 0) {
+              for (c1 = 0) {
+                if (c1 < cols) {
+                  let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(c1) * cs) * intToI64(8));
+                  if (isFinite64(v)) {
+                    let d = v - mu;
+                    ss <- @ss + d * d
+                  } else ();
+                  continue(c1 + 1)
+                } else ()
+              }
             } else ();
-            c <- @c + 1
-          };
-          let denom = match dof { Pop -> @cnt, Sample -> @cnt - 1 };
-          let mu = if (@cnt > 0) @s / intToFloat(@cnt) else nan64();
-          let ss = cell 0.0;
-          if (denom > 0) {
-            let c1 = cell 0;
-            while (@c1 < cols) {
-              let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(@c1) * cs) * intToI64(8));
-              if (isFinite64(v)) {
-                let d = v - mu;
-                ss <- @ss + d * d
-              } else ();
-              c1 <- @c1 + 1
-            }
-          } else ();
-          let sd = if (denom > 0) sqrt(@ss / intToFloat(denom)) else 0.0;
-          let dBase = r64 * cols64;
-          let c2 = cell 0;
-          while (@c2 < cols) {
-            let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(@c2) * cs) * intToI64(8));
-            let ov = if (isFinite64(v) && sd > 0.0) (v - mu) / sd else nan64();
-            sys.ffi.writeF64Le(pd, (dBase + intToI64(@c2)) * intToI64(8), ov);
-            c2 <- @c2 + 1
-          };
-          r <- @r + 1
+            let sd = if (denom > 0) sqrt(@ss / intToFloat(denom)) else 0.0;
+            let dBase = r64 * cols64;
+            for (c2 = 0) {
+              if (c2 < cols) {
+                let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(c2) * cs) * intToI64(8));
+                let ov = if (isFinite64(v) && sd > 0.0) (v - mu) / sd else nan64();
+                sys.ffi.writeF64Le(pd, (dBase + intToI64(c2)) * intToI64(8), ov);
+                continue(c2 + 1)
+              } else ()
+            };
+            continue(r + 1)
+          } else ()
         }
       })
     );
@@ -788,19 +809,21 @@ pub def pctRankRows(m: NdArray Float, tie: TieMethod): Result (NdArray Float) Nu
       withForeignPtr(m.buf, (pm) ->
         withForeignPtr(vals, (pv) ->
           withForeignPtr(idxs, (pi) -> {
-            let r = cell 0;
-            while (@r < rows) {
-              let r64 = intToI64(@r);
-              let rowBase = m.offset + r64 * rs;
-              let c = cell 0;
-              while (@c < cols) {
-                let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(@c) * cs) * intToI64(8));
-                sys.ffi.writeF64Le(pv, intToI64(@c) * intToI64(8), v);
-                c <- @c + 1
-              };
-              let rowOut = sys.ffi.offset(pd, r64 * cols64 * intToI64(8));
-              rankRawBuf(pv, pi, rowOut, cols, tie, true);
-              r <- @r + 1
+            for (r = 0) {
+              if (r < rows) {
+                let r64 = intToI64(r);
+                let rowBase = m.offset + r64 * rs;
+                for (c = 0) {
+                  if (c < cols) {
+                    let v = sys.ffi.readF64Le(pm, (rowBase + intToI64(c) * cs) * intToI64(8));
+                    sys.ffi.writeF64Le(pv, intToI64(c) * intToI64(8), v);
+                    continue(c + 1)
+                  } else ()
+                };
+                let rowOut = sys.ffi.offset(pd, r64 * cols64 * intToI64(8));
+                rankRawBuf(pv, pi, rowOut, cols, tie, true);
+                continue(r + 1)
+              } else ()
             }
           })
         )
@@ -824,13 +847,14 @@ pub def shift1d(a: NdArray Float, periods: Int): Result (NdArray Float) NumErr =
     let out: MutNdArray Float = mutUninit([n])?;
     withForeignPtr(out.buf, (pd) ->
       withForeignPtr(a.buf, (ps) -> {
-        let i = cell 0;
-        while (@i < n) {
-          let v =
-            if (@i < periods) nan64()
-            else sys.ffi.readF64Le(ps, (a.offset + intToI64(@i - periods) * st) * intToI64(8));
-          sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), v);
-          i <- @i + 1
+        for (i = 0) {
+          if (i < n) {
+            let v =
+              if (i < periods) nan64()
+              else sys.ffi.readF64Le(ps, (a.offset + intToI64(i - periods) * st) * intToI64(8));
+            sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), v);
+            continue(i + 1)
+          } else ()
         }
       })
     );
@@ -892,12 +916,13 @@ pub def rollingMean1d(a: NdArray Float, window: Int, minPeriods: Int): Result (N
     if (window == 1) {
       withForeignPtr(out.buf, (pd) ->
         withForeignPtr(a.buf, (ps) -> {
-          let i = cell 0;
-          while (@i < n) {
-            let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@i) * st) * intToI64(8));
-            let ov = if (minPeriods <= 1 && isFinite64(v)) v else nan64();
-            sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), ov);
-            i <- @i + 1
+          for (i = 0) {
+            if (i < n) {
+              let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(i) * st) * intToI64(8));
+              let ov = if (minPeriods <= 1 && isFinite64(v)) v else nan64();
+              sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), ov);
+              continue(i + 1)
+            } else ()
           }
         })
       );
@@ -912,76 +937,63 @@ pub def rollingMean1d(a: NdArray Float, window: Int, minPeriods: Int): Result (N
         withForeignPtr(a.buf, (ps) ->
           withForeignPtr(backVals, (pbv) ->
             withForeignPtr(frontAcc, (pfa) -> {
-              let bLen = cell 0;
-              let fLen = cell 0;
-              let bCnt = cell 0.0;
-              let bSHi = cell 0.0;
-              let bSLo = cell 0.0;
-              let bBHi = cell 0.0;
-              let bBLo = cell 0.0;
-              let i = cell 0;
-              while (@i < n) {
-                // Evict oldest element BEFORE pushing so bLen and fLen never exceed `window`
-                if (@bLen + @fLen >= window) {
-                  if (@fLen == 0) {
-                    // Pour back stack [0..bLen-1] into front stack (suffix aggregates)
-                    let fc = cell 0.0;
-                    let fsh = cell 0.0;
-                    let fsl = cell 0.0;
-                    let fbh = cell 0.0;
-                    let fbl = cell 0.0;
-                    let k = cell (@bLen - 1);
-                    let pos = cell 0;
-                    while (@k >= 0) {
-                      let vk = sys.ffi.readF64Le(pbv, intToI64(@k) * intToI64(8));
-                      let (c2, sh2, sl2, bh2, bl2) = accCombineVal(@fc, @fsh, @fsl, @fbh, @fbl, vk);
-                      fc <- c2; fsh <- sh2; fsl <- sl2; fbh <- bh2; fbl <- bl2;
-                      accWrite(pfa, @pos, c2, sh2, sl2, bh2, bl2);
-                      pos <- @pos + 1;
-                      k <- @k - 1
+              for (i = 0, bLen = 0, fLen = 0, bCnt = 0.0, bSHi = 0.0, bSLo = 0.0, bBHi = 0.0, bBLo = 0.0) {
+                if (i < n) {
+                  // Evict oldest element BEFORE pushing so bLen and fLen never exceed `window`
+                  let (bLen1, fLen1, bCnt1, bSHi1, bSLo1, bBHi1, bBLo1) =
+                    if (bLen + fLen >= window) {
+                      if (fLen == 0) {
+                        // Pour back stack [0..bLen-1] into front stack (suffix aggregates)
+                        for (k = bLen - 1, pos = 0, fc = 0.0, fsh = 0.0, fsl = 0.0, fbh = 0.0, fbl = 0.0) {
+                          if (k >= 0) {
+                            let vk = sys.ffi.readF64Le(pbv, intToI64(k) * intToI64(8));
+                            let (c2, sh2, sl2, bh2, bl2) = accCombineVal(fc, fsh, fsl, fbh, fbl, vk);
+                            accWrite(pfa, pos, c2, sh2, sl2, bh2, bl2);
+                            continue(k - 1, pos + 1, c2, sh2, sl2, bh2, bl2)
+                          } else ()
+                        };
+                        (0, bLen - 1, 0.0, 0.0, 0.0, 0.0, 0.0)
+                      } else {
+                        (bLen, fLen - 1, bCnt, bSHi, bSLo, bBHi, bBLo)
+                      }
+                    } else {
+                      (bLen, fLen, bCnt, bSHi, bSLo, bBHi, bBLo)
                     };
-                    fLen <- @bLen;
-                    bLen <- 0;
-                    bCnt <- 0.0; bSHi <- 0.0; bSLo <- 0.0; bBHi <- 0.0; bBLo <- 0.0
-                  } else ();
-                  fLen <- @fLen - 1
-                } else ();
 
-                // Push a[i] to back stack (invariant: bLen < capSafe)
-                let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@i) * st) * intToI64(8));
-                sys.ffi.writeF64Le(pbv, intToI64(@bLen) * intToI64(8), v);
-                bLen <- @bLen + 1;
-                let (nc, nsh, nsl, nbh, nbl) = accCombineVal(@bCnt, @bSHi, @bSLo, @bBHi, @bBLo, v);
-                bCnt <- nc; bSHi <- nsh; bSLo <- nsl; bBHi <- nbh; bBLo <- nbl;
+                  // Push a[i] to back stack (invariant: bLen1 < capSafe)
+                  let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(i) * st) * intToI64(8));
+                  sys.ffi.writeF64Le(pbv, intToI64(bLen1) * intToI64(8), v);
+                  let (nc, nsh, nsl, nbh, nbl) = accCombineVal(bCnt1, bSHi1, bSLo1, bBHi1, bBLo1, v);
 
-                // Combine front top + back aggregate
-                let (totCnt, totSHi, totSLo, totBHi, totBLo) =
-                  if (@fLen == 0) (@bCnt, @bSHi, @bSLo, @bBHi, @bBLo)
-                  else {
-                    let base = intToI64(@fLen - 1) * intToI64(40);
-                    let fc = sys.ffi.readF64Le(pfa, base);
-                    let fsh = sys.ffi.readF64Le(pfa, base + intToI64(8));
-                    let fsl = sys.ffi.readF64Le(pfa, base + intToI64(16));
-                    let fbh = sys.ffi.readF64Le(pfa, base + intToI64(24));
-                    let fbl = sys.ffi.readF64Le(pfa, base + intToI64(32));
-                    let (sh, sl) = twoSumAdd(fsh, fsl, @bSHi, @bSLo);
-                    let (bh, bl) = twoSumAdd(fbh, fbl, @bBHi, @bBLo);
-                    (fc + @bCnt, sh, sl, bh, bl)
-                  };
-                let bSum = totBHi + totBLo;
-                let ov =
-                  if (totCnt < minPF) nan64()
-                  else if (bSum == 0.0) {
-                    (totSHi + totSLo) / totCnt
-                  } else {
-                    // Combine both tracks in the 2^-512 scaled domain (compensated summation;
-                    // values below ~2^-560 may underflow when mixed with a non-zero >2^512 track).
-                    let sd = bigTrackScaleDown();
-                    let (cHi, cLo) = twoSumAdd(totBHi, totBLo, totSHi * sd, totSLo * sd);
-                    ((cHi + cLo) / totCnt) * bigTrackScaleUp()
-                  };
-                sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), ov);
-                i <- @i + 1
+                  // Combine front top + back aggregate
+                  let (totCnt, totSHi, totSLo, totBHi, totBLo) =
+                    if (fLen1 == 0) (nc, nsh, nsl, nbh, nbl)
+                    else {
+                      let base = intToI64(fLen1 - 1) * intToI64(40);
+                      let fc = sys.ffi.readF64Le(pfa, base);
+                      let fsh = sys.ffi.readF64Le(pfa, base + intToI64(8));
+                      let fsl = sys.ffi.readF64Le(pfa, base + intToI64(16));
+                      let fbh = sys.ffi.readF64Le(pfa, base + intToI64(24));
+                      let fbl = sys.ffi.readF64Le(pfa, base + intToI64(32));
+                      let (sh, sl) = twoSumAdd(fsh, fsl, nsh, nsl);
+                      let (bh, bl) = twoSumAdd(fbh, fbl, nbh, nbl);
+                      (fc + nc, sh, sl, bh, bl)
+                    };
+                  let bSum = totBHi + totBLo;
+                  let ov =
+                    if (totCnt < minPF) nan64()
+                    else if (bSum == 0.0) {
+                      (totSHi + totSLo) / totCnt
+                    } else {
+                      // Combine both tracks in the 2^-512 scaled domain (compensated summation;
+                      // values below ~2^-560 may underflow when mixed with a non-zero >2^512 track).
+                      let sd = bigTrackScaleDown();
+                      let (cHi, cLo) = twoSumAdd(totBHi, totBLo, totSHi * sd, totSLo * sd);
+                      ((cHi + cLo) / totCnt) * bigTrackScaleUp()
+                    };
+                  sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), ov);
+                  continue(i + 1, bLen1 + 1, fLen1, nc, nsh, nsl, nbh, nbl)
+                } else ()
               }
             })
           )
@@ -1002,75 +1014,79 @@ pub def rollingStd1d(a: NdArray Float, window: Int, minPeriods: Int, dof: Dof): 
     let out: MutNdArray Float = mutUninit([n])?;
     withForeignPtr(out.buf, (pd) ->
       withForeignPtr(a.buf, (ps) -> {
-        let i = cell 0;
-        while (@i < n) {
-          let lo = if (@i + 1 > window) @i + 1 - window else 0;
-          let maxAbs = cell 0.0;
-          let cnt = cell 0;
-          let j = cell lo;
-          while (@j <= @i) {
-            let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@j) * st) * intToI64(8));
-            if (isFinite64(v)) {
-              let av = abs(v);
-              if (av > @maxAbs) maxAbs <- av else ();
-              cnt <- @cnt + 1
-            } else ();
-            j <- @j + 1
-          };
-          let denom = match dof { Pop -> @cnt, Sample -> @cnt - 1 };
-          let ov =
-            if (@cnt < minPeriods || denom <= 0) nan64()
-            else if (@maxAbs == 0.0) 0.0
-            else {
-              // Bit-exact power-of-2 scaling (2^600 / 2^-600) avoids overflow/underflow without mantissa loss
-              let invScale =
-                if (@maxAbs > 1.0e100) 2.4099198651028841e-181
-                else if (@maxAbs < 1.0e-100) 4.149515568880993e180
-                else 1.0;
-              let scale =
-                if (@maxAbs > 1.0e100) 4.149515568880993e180
-                else if (@maxAbs < 1.0e-100) 2.4099198651028841e-181
-                else 1.0;
-              let s = cell 0.0;
-              let sc = cell 0.0;
-              let m1 = cell lo;
-              while (@m1 <= @i) {
-                let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@m1) * st) * intToI64(8));
+        for (i = 0) {
+          if (i < n) {
+            let lo = if (i + 1 > window) i + 1 - window else 0;
+            let maxAbs = cell 0.0;
+            let cnt = cell 0;
+            for (j = lo) {
+              if (j <= i) {
+                let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(j) * st) * intToI64(8));
                 if (isFinite64(v)) {
-                  let xv = v * invScale;
-                  let t = @s + xv;
-                  let z = t - @s;
-                  let e = (@s - (t - z)) + (xv - z);
-                  s <- t;
-                  sc <- @sc + e
+                  let av = abs(v);
+                  if (av > @maxAbs) maxAbs <- av else ();
+                  cnt <- @cnt + 1
                 } else ();
-                m1 <- @m1 + 1
-              };
-              let nF = intToFloat(@cnt);
-              let muHi = @s / nF;
-              let rem = c_fma(-muHi, nF, @s);
-              let muLo = (rem + @sc) / nF;
-              let ss = cell 0.0;
-              let ssComp = cell 0.0;
-              let k = cell lo;
-              while (@k <= @i) {
-                let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@k) * st) * intToI64(8));
-                if (isFinite64(v)) {
-                  let d = (v * invScale - muHi) - muLo;
-                  let p = d * d;
-                  let t = @ss + p;
-                  let z = t - @ss;
-                  let e = (@ss - (t - z)) + (p - z);
-                  ss <- t;
-                  ssComp <- @ssComp + e
-                } else ();
-                k <- @k + 1
-              };
-              let tot = @ss + @ssComp;
-              scale * sqrt((if (tot < 0.0) 0.0 else tot) / intToFloat(denom))
+                continue(j + 1)
+              } else ()
             };
-          sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), ov);
-          i <- @i + 1
+            let denom = match dof { Pop -> @cnt, Sample -> @cnt - 1 };
+            let ov =
+              if (@cnt < minPeriods || denom <= 0) nan64()
+              else if (@maxAbs == 0.0) 0.0
+              else {
+                // Bit-exact power-of-2 scaling (2^600 / 2^-600) avoids overflow/underflow without mantissa loss
+                let invScale =
+                  if (@maxAbs > 1.0e100) 2.4099198651028841e-181
+                  else if (@maxAbs < 1.0e-100) 4.149515568880993e180
+                  else 1.0;
+                let scale =
+                  if (@maxAbs > 1.0e100) 4.149515568880993e180
+                  else if (@maxAbs < 1.0e-100) 2.4099198651028841e-181
+                  else 1.0;
+                let s = cell 0.0;
+                let sc = cell 0.0;
+                for (m1 = lo) {
+                  if (m1 <= i) {
+                    let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(m1) * st) * intToI64(8));
+                    if (isFinite64(v)) {
+                      let xv = v * invScale;
+                      let t = @s + xv;
+                      let z = t - @s;
+                      let e = (@s - (t - z)) + (xv - z);
+                      s <- t;
+                      sc <- @sc + e
+                    } else ();
+                    continue(m1 + 1)
+                  } else ()
+                };
+                let nF = intToFloat(@cnt);
+                let muHi = @s / nF;
+                let rem = c_fma(-muHi, nF, @s);
+                let muLo = (rem + @sc) / nF;
+                let ss = cell 0.0;
+                let ssComp = cell 0.0;
+                for (k = lo) {
+                  if (k <= i) {
+                    let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(k) * st) * intToI64(8));
+                    if (isFinite64(v)) {
+                      let d = (v * invScale - muHi) - muLo;
+                      let p = d * d;
+                      let t = @ss + p;
+                      let z = t - @ss;
+                      let e = (@ss - (t - z)) + (p - z);
+                      ss <- t;
+                      ssComp <- @ssComp + e
+                    } else ();
+                    continue(k + 1)
+                  } else ()
+                };
+                let tot = @ss + @ssComp;
+                scale * sqrt((if (tot < 0.0) 0.0 else tot) / intToFloat(denom))
+              };
+            sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), ov);
+            continue(i + 1)
+          } else ()
         }
       })
     );
@@ -1093,17 +1109,18 @@ pub def ewmMean1d(a: NdArray Float, span: Float, minPeriods: Int): Result (NdArr
       withForeignPtr(a.buf, (ps) -> {
         let state = cell nan64();
         let seen = cell 0;
-        let i = cell 0;
-        while (@i < n) {
-          let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@i) * st) * intToI64(8));
-          if (isFinite64(v)) {
-            if (@seen == 0) state <- v
-            else state <- alpha * v + (1.0 - alpha) * @state;
-            seen <- @seen + 1
-          } else ();
-          let ov = if (@seen >= minPeriods) @state else nan64();
-          sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), ov);
-          i <- @i + 1
+        for (i = 0) {
+          if (i < n) {
+            let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(i) * st) * intToI64(8));
+            if (isFinite64(v)) {
+              if (@seen == 0) state <- v
+              else state <- alpha * v + (1.0 - alpha) * @state;
+              seen <- @seen + 1
+            } else ();
+            let ov = if (@seen >= minPeriods) @state else nan64();
+            sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), ov);
+            continue(i + 1)
+          } else ()
         }
       })
     );
@@ -1124,34 +1141,36 @@ pub def rollingCorr1d(x: NdArray Float, y: NdArray Float, window: Int, minPeriod
     let sx = immArrayGet(x.strides, 0);
     let sy = immArrayGet(y.strides, 0);
     let out: MutNdArray Float = mutUninit([n])?;
-    let i = cell 0;
-    while (@i < n) {
-      let lo = if (@i + 1 > window) @i + 1 - window else 0;
-      // Count pairwise-finite observations in [lo..i]
-      let cnt = withForeignPtr(x.buf, (px) ->
-        withForeignPtr(y.buf, (py) -> {
-          let c = cell 0;
-          let j = cell lo;
-          while (@j <= @i) {
-            let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@j) * sx) * intToI64(8));
-            let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@j) * sy) * intToI64(8));
-            if (isFinite64(vx) && isFinite64(vy)) c <- @c + 1 else ();
-            j <- @j + 1
+    for (i = 0) {
+      if (i < n) {
+        let lo = if (i + 1 > window) i + 1 - window else 0;
+        // Count pairwise-finite observations in [lo..i]
+        let cnt = withForeignPtr(x.buf, (px) ->
+          withForeignPtr(y.buf, (py) -> {
+            let c = cell 0;
+            for (j = lo) {
+              if (j <= i) {
+                let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(j) * sx) * intToI64(8));
+                let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(j) * sy) * intToI64(8));
+                if (isFinite64(vx) && isFinite64(vy)) c <- @c + 1 else ();
+                continue(j + 1)
+              } else ()
+            };
+            @c
+          })
+        );
+        let ov =
+          if (cnt < minPeriods) nan64()
+          else {
+            let wx = sliceAxis(x, 0, lo, i + 1)?;
+            let wy = sliceAxis(y, 0, lo, i + 1)?;
+            corr(wx, wy)?
           };
-          @c
-        })
-      );
-      let ov =
-        if (cnt < minPeriods) nan64()
-        else {
-          let wx = sliceAxis(x, 0, lo, @i + 1)?;
-          let wy = sliceAxis(y, 0, lo, @i + 1)?;
-          corr(wx, wy)?
-        };
-      withForeignPtr(out.buf, (pd) ->
-        sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), ov)
-      );
-      i <- @i + 1
+        withForeignPtr(out.buf, (pd) ->
+          sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), ov)
+        );
+        continue(i + 1)
+      } else ()
     };
     Ok(unsafeFreeze(out))
   }
@@ -1167,32 +1186,34 @@ pub def rollingRank1d(a: NdArray Float, window: Int, minPeriods: Int): Result (N
     let out: MutNdArray Float = mutUninit([n])?;
     withForeignPtr(out.buf, (pd) ->
       withForeignPtr(a.buf, (ps) -> {
-        let i = cell 0;
-        while (@i < n) {
-          let cur = sys.ffi.readF64Le(ps, (a.offset + intToI64(@i) * st) * intToI64(8));
-          let ov =
-            if (!isFinite64(cur)) nan64()
-            else {
-              let lo = if (@i + 1 > window) @i + 1 - window else 0;
-              let cnt = cell 0;
-              let less = cell 0;
-              let eq = cell 0;
-              let j = cell lo;
-              while (@j <= @i) {
-                let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(@j) * st) * intToI64(8));
-                if (isFinite64(v)) {
-                  cnt <- @cnt + 1;
-                  if (v < cur) less <- @less + 1
-                  else if (v == cur) eq <- @eq + 1
-                  else ()
-                } else ();
-                j <- @j + 1
+        for (i = 0) {
+          if (i < n) {
+            let cur = sys.ffi.readF64Le(ps, (a.offset + intToI64(i) * st) * intToI64(8));
+            let ov =
+              if (!isFinite64(cur)) nan64()
+              else {
+                let lo = if (i + 1 > window) i + 1 - window else 0;
+                let cnt = cell 0;
+                let less = cell 0;
+                let eq = cell 0;
+                for (j = lo) {
+                  if (j <= i) {
+                    let v = sys.ffi.readF64Le(ps, (a.offset + intToI64(j) * st) * intToI64(8));
+                    if (isFinite64(v)) {
+                      cnt <- @cnt + 1;
+                      if (v < cur) less <- @less + 1
+                      else if (v == cur) eq <- @eq + 1
+                      else ()
+                    } else ();
+                    continue(j + 1)
+                  } else ()
+                };
+                if (@cnt < minPeriods) nan64()
+                else (intToFloat(@less) + 0.5 * intToFloat(@eq + 1)) / intToFloat(@cnt)
               };
-              if (@cnt < minPeriods) nan64()
-              else (intToFloat(@less) + 0.5 * intToFloat(@eq + 1)) / intToFloat(@cnt)
-            };
-          sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), ov);
-          i <- @i + 1
+            sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), ov);
+            continue(i + 1)
+          } else ()
         }
       })
     );
@@ -1213,18 +1234,19 @@ def pairCovF64(x: NdArray Float, y: NdArray Float, dof: Dof): Float = {
       let maxAbsX = cell 0.0;
       let maxAbsY = cell 0.0;
       let cnt = cell 0;
-      let i = cell 0;
-      while (@i < n) {
-        let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@i) * sx) * intToI64(8));
-        let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@i) * sy) * intToI64(8));
-        if (isFinite64(vx) && isFinite64(vy)) {
-          let ax = abs(vx);
-          let ay = abs(vy);
-          if (ax > @maxAbsX) maxAbsX <- ax else ();
-          if (ay > @maxAbsY) maxAbsY <- ay else ();
-          cnt <- @cnt + 1
-        } else ();
-        i <- @i + 1
+      for (i = 0) {
+        if (i < n) {
+          let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(i) * sx) * intToI64(8));
+          let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(i) * sy) * intToI64(8));
+          if (isFinite64(vx) && isFinite64(vy)) {
+            let ax = abs(vx);
+            let ay = abs(vy);
+            if (ax > @maxAbsX) maxAbsX <- ax else ();
+            if (ay > @maxAbsY) maxAbsY <- ay else ();
+            cnt <- @cnt + 1
+          } else ();
+          continue(i + 1)
+        } else ()
       };
       let denom = match dof { Pop -> @cnt, Sample -> @cnt - 1 };
       if (denom <= 0) nan64()
@@ -1246,26 +1268,27 @@ def pairCovF64(x: NdArray Float, y: NdArray Float, dof: Dof): Float = {
         let compX = cell 0.0;
         let sumY = cell 0.0;
         let compY = cell 0.0;
-        let m = cell 0;
-        while (@m < n) {
-          let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@m) * sx) * intToI64(8));
-          let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@m) * sy) * intToI64(8));
-          if (isFinite64(vx) && isFinite64(vy)) {
-            let xv = if (expX == 0) vx else c_ldexp(vx, -expX);
-            let tx = @sumX + xv;
-            let zx = tx - @sumX;
-            let ex = (@sumX - (tx - zx)) + (xv - zx);
-            sumX <- tx;
-            compX <- @compX + ex;
+        for (m = 0) {
+          if (m < n) {
+            let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(m) * sx) * intToI64(8));
+            let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(m) * sy) * intToI64(8));
+            if (isFinite64(vx) && isFinite64(vy)) {
+              let xv = if (expX == 0) vx else c_ldexp(vx, -expX);
+              let tx = @sumX + xv;
+              let zx = tx - @sumX;
+              let ex = (@sumX - (tx - zx)) + (xv - zx);
+              sumX <- tx;
+              compX <- @compX + ex;
 
-            let yv = if (expY == 0) vy else c_ldexp(vy, -expY);
-            let ty = @sumY + yv;
-            let zy = ty - @sumY;
-            let ey = (@sumY - (ty - zy)) + (yv - zy);
-            sumY <- ty;
-            compY <- @compY + ey
-          } else ();
-          m <- @m + 1
+              let yv = if (expY == 0) vy else c_ldexp(vy, -expY);
+              let ty = @sumY + yv;
+              let zy = ty - @sumY;
+              let ey = (@sumY - (ty - zy)) + (yv - zy);
+              sumY <- ty;
+              compY <- @compY + ey
+            } else ();
+            continue(m + 1)
+          } else ()
         };
         let nF = intToFloat(@cnt);
         let mxHi = @sumX / nF;
@@ -1279,38 +1302,10 @@ def pairCovF64(x: NdArray Float, y: NdArray Float, dof: Dof): Float = {
         // Pass 2a: find maximum true binary exponent among non-zero centered products
         let hasProd = cell false;
         let maxPExp = cell (-2147483647);
-        let j0 = cell 0;
-        while (@j0 < n) {
-          let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@j0) * sx) * intToI64(8));
-          let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@j0) * sy) * intToI64(8));
-          if (isFinite64(vx) && isFinite64(vy)) {
-            let dxRaw = (vx - uMxHi) - uMxLo;
-            let (dx, dxExp) =
-              if (isFinite64(dxRaw)) (dxRaw, 0)
-              else (((if (expX == 0) vx else c_ldexp(vx, -expX)) - mxHi) - mxLo, expX);
-            let dyRaw = (vy - uMyHi) - uMyLo;
-            let (dy, dyExp) =
-              if (isFinite64(dyRaw)) (dyRaw, 0)
-              else (((if (expY == 0) vy else c_ldexp(vy, -expY)) - myHi) - myLo, expY);
-            if (dx != 0.0 && dy != 0.0) {
-              let pe = c_ilogb(dx) + c_ilogb(dy) + dxExp + dyExp;
-              if (!@hasProd || pe > @maxPExp) {
-                hasProd <- true;
-                maxPExp <- pe
-              } else ()
-            } else ()
-          } else ();
-          j0 <- @j0 + 1
-        };
-        if (!@hasProd) 0.0
-        else {
-          let refExp = @maxPExp;
-          let acc = cell 0.0;
-          let accComp = cell 0.0;
-          let j = cell 0;
-          while (@j < n) {
-            let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(@j) * sx) * intToI64(8));
-            let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(@j) * sy) * intToI64(8));
+        for (j0 = 0) {
+          if (j0 < n) {
+            let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(j0) * sx) * intToI64(8));
+            let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(j0) * sy) * intToI64(8));
             if (isFinite64(vx) && isFinite64(vy)) {
               let dxRaw = (vx - uMxHi) - uMxLo;
               let (dx, dxExp) =
@@ -1321,19 +1316,49 @@ def pairCovF64(x: NdArray Float, y: NdArray Float, dof: Dof): Float = {
                 if (isFinite64(dyRaw)) (dyRaw, 0)
                 else (((if (expY == 0) vy else c_ldexp(vy, -expY)) - myHi) - myLo, expY);
               if (dx != 0.0 && dy != 0.0) {
-                let ex = c_ilogb(dx);
-                let ey = c_ilogb(dy);
-                let pm = c_ldexp(dx, -ex) * c_ldexp(dy, -ey);
-                let shift = (ex + ey + dxExp + dyExp) - refExp;
-                let prod = c_ldexp(pm, shift);
-                let tp = @acc + prod;
-                let zp = tp - @acc;
-                let ep = (@acc - (tp - zp)) + (prod - zp);
-                acc <- tp;
-                accComp <- @accComp + ep
+                let pe = c_ilogb(dx) + c_ilogb(dy) + dxExp + dyExp;
+                if (!@hasProd || pe > @maxPExp) {
+                  hasProd <- true;
+                  maxPExp <- pe
+                } else ()
               } else ()
             } else ();
-            j <- @j + 1
+            continue(j0 + 1)
+          } else ()
+        };
+        if (!@hasProd) 0.0
+        else {
+          let refExp = @maxPExp;
+          let acc = cell 0.0;
+          let accComp = cell 0.0;
+          for (j = 0) {
+            if (j < n) {
+              let vx = sys.ffi.readF64Le(px, (x.offset + intToI64(j) * sx) * intToI64(8));
+              let vy = sys.ffi.readF64Le(py, (y.offset + intToI64(j) * sy) * intToI64(8));
+              if (isFinite64(vx) && isFinite64(vy)) {
+                let dxRaw = (vx - uMxHi) - uMxLo;
+                let (dx, dxExp) =
+                  if (isFinite64(dxRaw)) (dxRaw, 0)
+                  else (((if (expX == 0) vx else c_ldexp(vx, -expX)) - mxHi) - mxLo, expX);
+                let dyRaw = (vy - uMyHi) - uMyLo;
+                let (dy, dyExp) =
+                  if (isFinite64(dyRaw)) (dyRaw, 0)
+                  else (((if (expY == 0) vy else c_ldexp(vy, -expY)) - myHi) - myLo, expY);
+                if (dx != 0.0 && dy != 0.0) {
+                  let ex = c_ilogb(dx);
+                  let ey = c_ilogb(dy);
+                  let pm = c_ldexp(dx, -ex) * c_ldexp(dy, -ey);
+                  let shift = (ex + ey + dxExp + dyExp) - refExp;
+                  let prod = c_ldexp(pm, shift);
+                  let tp = @acc + prod;
+                  let zp = tp - @acc;
+                  let ep = (@acc - (tp - zp)) + (prod - zp);
+                  acc <- tp;
+                  accComp <- @accComp + ep
+                } else ()
+              } else ();
+              continue(j + 1)
+            } else ()
           };
           c_ldexp((@acc + @accComp) / intToFloat(denom), refExp)
         }
@@ -1349,22 +1374,24 @@ pub def covMatrix(m: NdArray Float, dof: Dof): Result (NdArray Float) NumErr = {
     let p = immArrayGet(m.shape, 1);
     let p64 = intToI64(p);
     let out: MutNdArray Float = mutUninit([p, p])?;
-    let r = cell 0;
-    while (@r < p) {
-      let cr = col(m, @r)?;
-      let c = cell @r;
-      while (@c < p) {
-        let cc = col(m, @c)?;
-        let v = pairCovF64(cr, cc, dof);
-        let r64 = intToI64(@r);
-        let c64 = intToI64(@c);
-        withForeignPtr(out.buf, (pd) -> {
-          sys.ffi.writeF64Le(pd, (r64 * p64 + c64) * intToI64(8), v);
-          if (@r != @c) sys.ffi.writeF64Le(pd, (c64 * p64 + r64) * intToI64(8), v) else ()
-        });
-        c <- @c + 1
-      };
-      r <- @r + 1
+    for (r = 0) {
+      if (r < p) {
+        let cr = col(m, r)?;
+        for (c = r) {
+          if (c < p) {
+            let cc = col(m, c)?;
+            let v = pairCovF64(cr, cc, dof);
+            let r64 = intToI64(r);
+            let c64 = intToI64(c);
+            withForeignPtr(out.buf, (pd) -> {
+              sys.ffi.writeF64Le(pd, (r64 * p64 + c64) * intToI64(8), v);
+              if (r != c) sys.ffi.writeF64Le(pd, (c64 * p64 + r64) * intToI64(8), v) else ()
+            });
+            continue(c + 1)
+          } else ()
+        };
+        continue(r + 1)
+      } else ()
     };
     Ok(unsafeFreeze(out))
   }
@@ -1377,22 +1404,24 @@ pub def corrMatrix(m: NdArray Float): Result (NdArray Float) NumErr = {
     let p = immArrayGet(m.shape, 1);
     let p64 = intToI64(p);
     let out: MutNdArray Float = mutUninit([p, p])?;
-    let r = cell 0;
-    while (@r < p) {
-      let cr = col(m, @r)?;
-      let c = cell @r;
-      while (@c < p) {
-        let cc = col(m, @c)?;
-        let v = corr(cr, cc)?;
-        let r64 = intToI64(@r);
-        let c64 = intToI64(@c);
-        withForeignPtr(out.buf, (pd) -> {
-          sys.ffi.writeF64Le(pd, (r64 * p64 + c64) * intToI64(8), v);
-          if (@r != @c) sys.ffi.writeF64Le(pd, (c64 * p64 + r64) * intToI64(8), v) else ()
-        });
-        c <- @c + 1
-      };
-      r <- @r + 1
+    for (r = 0) {
+      if (r < p) {
+        let cr = col(m, r)?;
+        for (c = r) {
+          if (c < p) {
+            let cc = col(m, c)?;
+            let v = corr(cr, cc)?;
+            let r64 = intToI64(r);
+            let c64 = intToI64(c);
+            withForeignPtr(out.buf, (pd) -> {
+              sys.ffi.writeF64Le(pd, (r64 * p64 + c64) * intToI64(8), v);
+              if (r != c) sys.ffi.writeF64Le(pd, (c64 * p64 + r64) * intToI64(8), v) else ()
+            });
+            continue(c + 1)
+          } else ()
+        };
+        continue(r + 1)
+      } else ()
     };
     Ok(unsafeFreeze(out))
   }
@@ -1415,24 +1444,28 @@ pub def shift2d(m: NdArray Float, periods: Int): Result (NdArray Float) NumErr =
     let out: MutNdArray Float = mutUninit([rows, cols])?;
     withForeignPtr(out.buf, (pd) ->
       withForeignPtr(m.buf, (pm) -> {
-        let r = cell 0;
-        while (@r < rows) {
-          let dBase = intToI64(@r) * cols64;
-          let c = cell 0;
-          if (@r < periods) {
-            while (@c < cols) {
-              sys.ffi.writeF64Le(pd, (dBase + intToI64(@c)) * intToI64(8), nan64());
-              c <- @c + 1
-            }
-          } else {
-            let sBase = m.offset + intToI64(@r - periods) * rs;
-            while (@c < cols) {
-              let v = sys.ffi.readF64Le(pm, (sBase + intToI64(@c) * cs) * intToI64(8));
-              sys.ffi.writeF64Le(pd, (dBase + intToI64(@c)) * intToI64(8), v);
-              c <- @c + 1
-            }
-          };
-          r <- @r + 1
+        for (r = 0) {
+          if (r < rows) {
+            let dBase = intToI64(r) * cols64;
+            if (r < periods) {
+              for (c = 0) {
+                if (c < cols) {
+                  sys.ffi.writeF64Le(pd, (dBase + intToI64(c)) * intToI64(8), nan64());
+                  continue(c + 1)
+                } else ()
+              }
+            } else {
+              let sBase = m.offset + intToI64(r - periods) * rs;
+              for (c = 0) {
+                if (c < cols) {
+                  let v = sys.ffi.readF64Le(pm, (sBase + intToI64(c) * cs) * intToI64(8));
+                  sys.ffi.writeF64Le(pd, (dBase + intToI64(c)) * intToI64(8), v);
+                  continue(c + 1)
+                } else ()
+              }
+            };
+            continue(r + 1)
+          } else ()
         }
       })
     );
@@ -1453,32 +1486,36 @@ pub def pctChange2d(m: NdArray Float, periods: Int): Result (NdArray Float) NumE
     let out: MutNdArray Float = mutUninit([rows, cols])?;
     withForeignPtr(out.buf, (pd) ->
       withForeignPtr(m.buf, (pm) -> {
-        let r = cell 0;
-        while (@r < rows) {
-          let dBase = intToI64(@r) * cols64;
-          let c = cell 0;
-          if (@r < periods) {
-            while (@c < cols) {
-              sys.ffi.writeF64Le(pd, (dBase + intToI64(@c)) * intToI64(8), nan64());
-              c <- @c + 1
-            }
-          } else {
-            let curBase = m.offset + intToI64(@r) * rs;
-            let prevBase = m.offset + intToI64(@r - periods) * rs;
-            while (@c < cols) {
-              let c64 = intToI64(@c);
-              let cur = sys.ffi.readF64Le(pm, (curBase + c64 * cs) * intToI64(8));
-              let prev = sys.ffi.readF64Le(pm, (prevBase + c64 * cs) * intToI64(8));
-              let ov =
-                if (isFinite64(cur) && isFinite64(prev) && prev != 0.0) {
-                  let diff = cur - prev;
-                  if (isFinite64(diff)) diff / prev else (cur / prev) - 1.0
-                } else nan64();
-              sys.ffi.writeF64Le(pd, (dBase + c64) * intToI64(8), ov);
-              c <- @c + 1
-            }
-          };
-          r <- @r + 1
+        for (r = 0) {
+          if (r < rows) {
+            let dBase = intToI64(r) * cols64;
+            if (r < periods) {
+              for (c = 0) {
+                if (c < cols) {
+                  sys.ffi.writeF64Le(pd, (dBase + intToI64(c)) * intToI64(8), nan64());
+                  continue(c + 1)
+                } else ()
+              }
+            } else {
+              let curBase = m.offset + intToI64(r) * rs;
+              let prevBase = m.offset + intToI64(r - periods) * rs;
+              for (c = 0) {
+                if (c < cols) {
+                  let c64 = intToI64(c);
+                  let cur = sys.ffi.readF64Le(pm, (curBase + c64 * cs) * intToI64(8));
+                  let prev = sys.ffi.readF64Le(pm, (prevBase + c64 * cs) * intToI64(8));
+                  let ov =
+                    if (isFinite64(cur) && isFinite64(prev) && prev != 0.0) {
+                      let diff = cur - prev;
+                      if (isFinite64(diff)) diff / prev else (cur / prev) - 1.0
+                    } else nan64();
+                  sys.ffi.writeF64Le(pd, (dBase + c64) * intToI64(8), ov);
+                  continue(c + 1)
+                } else ()
+              }
+            };
+            continue(r + 1)
+          } else ()
         }
       })
     );
@@ -1493,23 +1530,25 @@ def applyColWise1d(m: NdArray Float, f: NdArray Float -> Result (NdArray Float) 
     let cols = immArrayGet(m.shape, 1);
     let cols64 = intToI64(cols);
     let out: MutNdArray Float = mutUninit([rows, cols])?;
-    let c = cell 0;
-    while (@c < cols) {
-      let cv = col(m, @c)?;
-      let res = f(cv)?;
-      let c64 = intToI64(@c);
-      withForeignPtr(out.buf, (pd) ->
-        withForeignPtr(res.buf, (ps) -> {
-          let r = cell 0;
-          while (@r < rows) {
-            let r64 = intToI64(@r);
-            let v = sys.ffi.readF64Le(ps, r64 * intToI64(8));
-            sys.ffi.writeF64Le(pd, (r64 * cols64 + c64) * intToI64(8), v);
-            r <- @r + 1
-          }
-        })
-      );
-      c <- @c + 1
+    for (c = 0) {
+      if (c < cols) {
+        let cv = col(m, c)?;
+        let res = f(cv)?;
+        let c64 = intToI64(c);
+        withForeignPtr(out.buf, (pd) ->
+          withForeignPtr(res.buf, (ps) -> {
+            for (r = 0) {
+              if (r < rows) {
+                let r64 = intToI64(r);
+                let v = sys.ffi.readF64Le(ps, r64 * intToI64(8));
+                sys.ffi.writeF64Le(pd, (r64 * cols64 + c64) * intToI64(8), v);
+                continue(r + 1)
+              } else ()
+            }
+          })
+        );
+        continue(c + 1)
+      } else ()
     };
     Ok(unsafeFreeze(out))
   }

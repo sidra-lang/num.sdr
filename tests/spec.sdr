@@ -51,10 +51,11 @@ def putU32Le(p: local Ptr, off: Int, v: Int64): Void = {
 
 def copyStrToBuf(dst: local Ptr, off: Int, s: String): Void = {
   let n = strLen(s);
-  let i = cell 0;
-  while (@i < n) {
-    sys.ffi.setByte(dst, off + @i, strByteAt(s, @i));
-    i <- @i + 1
+  for (i = 0) {
+    if (i < n) {
+      sys.ffi.setByte(dst, off + i, strByteAt(s, i));
+      continue(i + 1)
+    } else ()
   }
 }
 
@@ -162,10 +163,11 @@ def writeRawNpyV1(path: String, hdr: String): Void = {
     sys.ffi.setByte(p, 7, 0);
     sys.ffi.setByte(p, 8, hLen & 255);
     sys.ffi.setByte(p, 9, (hLen >> 8) & 255);
-    let i = cell 0;
-    while (@i < hLen) {
-      sys.ffi.setByte(p, 10 + @i, strByteAt(hdr, @i));
-      i <- @i + 1
+    for (i = 0) {
+      if (i < hLen) {
+        sys.ffi.setByte(p, 10 + i, strByteAt(hdr, i));
+        continue(i + 1)
+      } else ()
     }
   });
   let fp = test_fopen(path, "wb");
@@ -829,20 +831,21 @@ def wrapRawDeflateMultiBlock(src: ForeignPtr, n: Int): (ForeignPtr, Int) = {
     withForeign(src, (ps) -> {
       let sOff = cell 0;
       let dOff = cell 0;
-      let b = cell 0;
-      while (@b < nBlks) {
-        let rem = n - @sOff;
-        let step = if (rem > maxBlk) maxBlk else rem;
-        let isLast = @b == nBlks - 1;
-        setByte(pd, @dOff, if (isLast) 1 else 0);
-        putU16Le(pd, @dOff + 1, step);
-        putU16Le(pd, @dOff + 3, 65535 - step);
-        if (step > 0) {
-          copyBytes(pd, @dOff + 5, ps, @sOff, step)
-        } else ();
-        sOff <- @sOff + step;
-        dOff <- @dOff + 5 + step;
-        b <- @b + 1
+      for (b = 0) {
+        if (b < nBlks) {
+          let rem = n - @sOff;
+          let step = if (rem > maxBlk) maxBlk else rem;
+          let isLast = b == nBlks - 1;
+          setByte(pd, @dOff, if (isLast) 1 else 0);
+          putU16Le(pd, @dOff + 1, step);
+          putU16Le(pd, @dOff + 3, 65535 - step);
+          if (step > 0) {
+            copyBytes(pd, @dOff + 5, ps, @sOff, step)
+          } else ();
+          sOff <- @sOff + step;
+          dOff <- @dOff + 5 + step;
+          continue(b + 1)
+        } else ()
       }
     })
   );
@@ -861,76 +864,66 @@ data ZipSpecEntry {
 def writeMultiEntryZip(path: String, entries: List ZipSpecEntry): Void = {
   let nEntries = len(entries);
   let lfhOffsets = arrayNew(nEntries, 0);
-  let dataSize = cell 0;
-  let cdSize = cell 0;
-  let cur1 = cell entries;
-  let i1 = cell 0;
-  while (@i1 < nEntries) {
-    match @cur1 {
-      Cons(e, rest) -> {
-        arraySet(lfhOffsets, @i1, @dataSize);
-        let nl = strLen(e.zName);
-        dataSize <- @dataSize + 30 + nl + e.zCompLen;
-        cdSize <- @cdSize + 46 + nl;
-        cur1 <- rest;
-        i1 <- @i1 + 1
-      },
-      Nil -> { i1 <- nEntries },
-    }
+  let (cdOff, cdSize) = for (i1 = 0, cur1 = entries, dataSize = 0, cdSize = 0) {
+    if (i1 < nEntries) {
+      match cur1 {
+        Cons(e, rest) -> {
+          arraySet(lfhOffsets, i1, dataSize);
+          let nl = strLen(e.zName);
+          continue(i1 + 1, rest, dataSize + 30 + nl + e.zCompLen, cdSize + 46 + nl)
+        },
+        Nil -> (dataSize, cdSize),
+      }
+    } else (dataSize, cdSize)
   };
-  let cdOff = @dataSize;
-  let total = cdOff + @cdSize + 22;
+  let total = cdOff + cdSize + 22;
   let buf = allocRawBytes(total);
   withForeign(buf, (p) -> {
-    let cur2 = cell entries;
-    let i2 = cell 0;
-    let cdPos = cell cdOff;
-    while (@i2 < nEntries) {
-      match @cur2 {
-        Cons(e, rest) -> {
-          let nl = strLen(e.zName);
-          let lh = arrayGet(lfhOffsets, @i2);
-          putU32Le(p, lh, 67324752);
-          putU16Le(p, lh + 4, 20);
-          putU16Le(p, lh + 6, 0);
-          putU16Le(p, lh + 8, e.zMethod);
-          putU32Le(p, lh + 14, e.zCrc);
-          putU32Le(p, lh + 18, e.zCompLen);
-          putU32Le(p, lh + 22, e.zUncompLen);
-          putU16Le(p, lh + 26, nl);
-          putU16Le(p, lh + 28, 0);
-          copyStrToBuf(p, lh + 30, e.zName);
-          copyBytesToBuf(p, lh + 30 + nl, e.zPayload, e.zCompLen);
+    for (i2 = 0, cur2 = entries, cdPos = cdOff) {
+      if (i2 < nEntries) {
+        match cur2 {
+          Cons(e, rest) -> {
+            let nl = strLen(e.zName);
+            let lh = arrayGet(lfhOffsets, i2);
+            putU32Le(p, lh, 67324752);
+            putU16Le(p, lh + 4, 20);
+            putU16Le(p, lh + 6, 0);
+            putU16Le(p, lh + 8, e.zMethod);
+            putU32Le(p, lh + 14, e.zCrc);
+            putU32Le(p, lh + 18, e.zCompLen);
+            putU32Le(p, lh + 22, e.zUncompLen);
+            putU16Le(p, lh + 26, nl);
+            putU16Le(p, lh + 28, 0);
+            copyStrToBuf(p, lh + 30, e.zName);
+            copyBytesToBuf(p, lh + 30 + nl, e.zPayload, e.zCompLen);
 
-          let c = @cdPos;
-          putU32Le(p, c, 33639248);
-          putU16Le(p, c + 4, 20);
-          putU16Le(p, c + 6, 20);
-          putU16Le(p, c + 8, 0);
-          putU16Le(p, c + 10, e.zMethod);
-          putU32Le(p, c + 16, e.zCrc);
-          putU32Le(p, c + 20, e.zCompLen);
-          putU32Le(p, c + 24, e.zUncompLen);
-          putU16Le(p, c + 28, nl);
-          putU16Le(p, c + 30, 0);
-          putU16Le(p, c + 32, 0);
-          putU16Le(p, c + 34, 0);
-          putU32Le(p, c + 42, lh);
-          copyStrToBuf(p, c + 46, e.zName);
-          cdPos <- c + 46 + nl;
-          cur2 <- rest;
-          i2 <- @i2 + 1
-        },
-        Nil -> { i2 <- nEntries },
-      }
+            putU32Le(p, cdPos, 33639248);
+            putU16Le(p, cdPos + 4, 20);
+            putU16Le(p, cdPos + 6, 20);
+            putU16Le(p, cdPos + 8, 0);
+            putU16Le(p, cdPos + 10, e.zMethod);
+            putU32Le(p, cdPos + 16, e.zCrc);
+            putU32Le(p, cdPos + 20, e.zCompLen);
+            putU32Le(p, cdPos + 24, e.zUncompLen);
+            putU16Le(p, cdPos + 28, nl);
+            putU16Le(p, cdPos + 30, 0);
+            putU16Le(p, cdPos + 32, 0);
+            putU16Le(p, cdPos + 34, 0);
+            putU32Le(p, cdPos + 42, lh);
+            copyStrToBuf(p, cdPos + 46, e.zName);
+            continue(i2 + 1, rest, cdPos + 46 + nl)
+          },
+          Nil -> (),
+        }
+      } else ()
     };
-    let eocdOff = cdOff + @cdSize;
+    let eocdOff = cdOff + cdSize;
     putU32Le(p, eocdOff, 101010256);
     putU16Le(p, eocdOff + 4, 0);
     putU16Le(p, eocdOff + 6, 0);
     putU16Le(p, eocdOff + 8, nEntries);
     putU16Le(p, eocdOff + 10, nEntries);
-    putU32Le(p, eocdOff + 12, @cdSize);
+    putU32Le(p, eocdOff + 12, cdSize);
     putU32Le(p, eocdOff + 16, cdOff);
     putU16Le(p, eocdOff + 20, 0)
   });
@@ -959,23 +952,23 @@ def makeLongHeaderNpyBytes(vals: List Float): (ForeignPtr, Int) = {
     setByte(p, 7, 0);
     putU16Le(p, 8, hdrLen);
     copyStrToBuf(p, 10, dict);
-    let j = cell dLen;
-    while (@j < hdrLen - 1) {
-      setByte(p, 10 + @j, 32);
-      j <- @j + 1
+    for (j = dLen) {
+      if (j < hdrLen - 1) {
+        setByte(p, 10 + j, 32);
+        continue(j + 1)
+      } else ()
     };
     setByte(p, 10 + hdrLen - 1, 10);
-    let cur = cell vals;
-    let idx = cell 0;
-    while (@idx < n) {
-      match @cur {
-        Cons(v, rest) -> {
-          writeF64Le(p, 10 + hdrLen + @idx * 8, v);
-          cur <- rest;
-          idx <- @idx + 1
-        },
-        Nil -> { idx <- n },
-      }
+    for (idx = 0, cur = vals) {
+      if (idx < n) {
+        match cur {
+          Cons(v, rest) -> {
+            writeF64Le(p, 10 + hdrLen + idx * 8, v);
+            continue(idx + 1, rest)
+          },
+          Nil -> (),
+        }
+      } else ()
     }
   });
   (buf, total)
@@ -999,21 +992,24 @@ def makeFortranF64NpyBytes(rows: Int, cols: Int): (ForeignPtr, Int) = {
     setByte(p, 7, 0);
     putU16Le(p, 8, hdrLen);
     copyStrToBuf(p, 10, dict);
-    let j = cell dLen;
-    while (@j < hdrLen - 1) {
-      setByte(p, 10 + @j, 32);
-      j <- @j + 1
+    for (j = dLen) {
+      if (j < hdrLen - 1) {
+        setByte(p, 10 + j, 32);
+        continue(j + 1)
+      } else ()
     };
     setByte(p, 10 + hdrLen - 1, 10);
     // Column-major order: logical (r, c) stored at c * rows + r with value r*100 + c
-    let c = cell 0;
-    while (@c < cols) {
-      let r = cell 0;
-      while (@r < rows) {
-        writeF64Le(p, 10 + hdrLen + (@c * rows + @r) * 8, intToFloat(@r * 100 + @c));
-        r <- @r + 1
-      };
-      c <- @c + 1
+    for (c = 0) {
+      if (c < cols) {
+        for (r = 0) {
+          if (r < rows) {
+            writeF64Le(p, 10 + hdrLen + (c * rows + r) * 8, intToFloat(r * 100 + c));
+            continue(r + 1)
+          } else ()
+        };
+        continue(c + 1)
+      } else ()
     }
   });
   (buf, total)
@@ -1229,23 +1225,27 @@ def testBlas3SyrkAndDpotrs(): Void = {
   let syAAT = expectOk(syrk(a, false));
   let syATA = expectOk(syrk(a, true));
 
-  let r = cell 0;
-  while (@r < 7) {
-    let c = cell 0;
-    while (@c < 7) {
-      assert(approx(expectOk(get2(syAAT, @r, @c)), expectOk(get2(refAAT, @r, @c)), 1.0e-11));
-      c <- @c + 1
-    };
-    r <- @r + 1
+  for (r = 0) {
+    if (r < 7) {
+      for (c = 0) {
+        if (c < 7) {
+          assert(approx(expectOk(get2(syAAT, r, c)), expectOk(get2(refAAT, r, c)), 1.0e-11));
+          continue(c + 1)
+        } else ()
+      };
+      continue(r + 1)
+    } else ()
   };
-  r <- 0;
-  while (@r < 4) {
-    let c = cell 0;
-    while (@c < 4) {
-      assert(approx(expectOk(get2(syATA, @r, @c)), expectOk(get2(refATA, @r, @c)), 1.0e-11));
-      c <- @c + 1
-    };
-    r <- @r + 1
+  for (r = 0) {
+    if (r < 4) {
+      for (c = 0) {
+        if (c < 4) {
+          assert(approx(expectOk(get2(syATA, r, c)), expectOk(get2(refATA, r, c)), 1.0e-11));
+          continue(c + 1)
+        } else ()
+      };
+      continue(r + 1)
+    } else ()
   };
 
   // Float32 syrk
@@ -1276,14 +1276,16 @@ def testBlas3SyrkAndDpotrs(): Void = {
   let _ = expectOk(syrkInto(b1, true, 1.0, 0.0, accMut, false));
   let _ = expectOk(syrkInto(b2, true, 1.0, 1.0, accMut, true));
   let accFrozen = freeze(accMut);
-  r <- 0;
-  while (@r < 4) {
-    let c = cell 0;
-    while (@c < 4) {
-      assert(approx(expectOk(get2(accFrozen, @r, @c)), expectOk(get2(refATA, @r, @c)), 1.0e-11));
-      c <- @c + 1
-    };
-    r <- @r + 1
+  for (r = 0) {
+    if (r < 4) {
+      for (c = 0) {
+        if (c < 4) {
+          assert(approx(expectOk(get2(accFrozen, r, c)), expectOk(get2(refATA, r, c)), 1.0e-11));
+          continue(c + 1)
+        } else ()
+      };
+      continue(r + 1)
+    } else ()
   };
 
   // 3. choleskySolveMany / choleskySolveRows / solveSpdMany vs single-column choleskySolve
@@ -1294,31 +1296,35 @@ def testBlas3SyrkAndDpotrs(): Void = {
   let solSpdMany = expectOk(solveSpdMany(spd, rhsMat));
   let solRows = expectOk(choleskySolveRows(chol, expectOk(transpose2d(rhsMat))));
 
-  let colIdx = cell 0;
-  while (@colIdx < 5) {
-    let bCol = expectOk(col(rhsMat, @colIdx));
-    let solSingle = expectOk(choleskySolve(chol, bCol));
-    let ri = cell 0;
-    while (@ri < 4) {
-      let refV = expectOk(get1(solSingle, @ri));
-      assert(approx(expectOk(get2(solMany, @ri, @colIdx)), refV, 1.0e-12));
-      assert(approx(expectOk(get2(solSpdMany, @ri, @colIdx)), refV, 1.0e-12));
-      assert(approx(expectOk(get2(solRows, @colIdx, @ri)), refV, 1.0e-12));
-      ri <- @ri + 1
-    };
-    colIdx <- @colIdx + 1
+  for (colIdx = 0) {
+    if (colIdx < 5) {
+      let bCol = expectOk(col(rhsMat, colIdx));
+      let solSingle = expectOk(choleskySolve(chol, bCol));
+      for (ri = 0) {
+        if (ri < 4) {
+          let refV = expectOk(get1(solSingle, ri));
+          assert(approx(expectOk(get2(solMany, ri, colIdx)), refV, 1.0e-12));
+          assert(approx(expectOk(get2(solSpdMany, ri, colIdx)), refV, 1.0e-12));
+          assert(approx(expectOk(get2(solRows, colIdx, ri)), refV, 1.0e-12));
+          continue(ri + 1)
+        } else ()
+      };
+      continue(colIdx + 1)
+    } else ()
   };
 
   // Verify A @ X == B
   let reconB = expectOk(matmul(spd, solMany));
-  r <- 0;
-  while (@r < 4) {
-    let c = cell 0;
-    while (@c < 5) {
-      assert(approx(expectOk(get2(reconB, @r, @c)), expectOk(get2(rhsMat, @r, @c)), 1.0e-11));
-      c <- @c + 1
-    };
-    r <- @r + 1
+  for (r = 0) {
+    if (r < 4) {
+      for (c = 0) {
+        if (c < 5) {
+          assert(approx(expectOk(get2(reconB, r, c)), expectOk(get2(rhsMat, r, c)), 1.0e-11));
+          continue(c + 1)
+        } else ()
+      };
+      continue(r + 1)
+    } else ()
   };
 
   // Empty nrhs == 0 returns empty [n, 0] without factoring (contract regression)
@@ -1343,44 +1349,50 @@ def testBlas3SyrkAndDpotrs(): Void = {
 
   // (a) upperRowMajor = true
   let _ = expectOk(dsyrkRaw(true, true, 4, 7, 1.0, pA, 4, 0.0, pG, 4));
-  let dIdx = cell 0;
-  while (@dIdx < 4) {
-    let off = (@dIdx * 4 + @dIdx) * 8;
-    writeF64Le(pG, off, readF64Le(pG, off) + 2.5);
-    dIdx <- @dIdx + 1
+  for (dIdx = 0) {
+    if (dIdx < 4) {
+      let off = (dIdx * 4 + dIdx) * 8;
+      writeF64Le(pG, off, readF64Le(pG, off) + 2.5);
+      continue(dIdx + 1)
+    } else ()
   };
   let _ = expectOk(dpotrfRaw(true, 4, pG, 4));
   let _ = expectOk(npyCopy2dToF64Ptr(expectOk(transpose2d(rhsMat)), pB, 4));
   let _ = expectOk(dpotrsRaw(true, 4, 5, pG, 4, pB, 4));
-  colIdx <- 0;
-  while (@colIdx < 5) {
-    let ri = cell 0;
-    while (@ri < 4) {
-      assert(approx(readF64Le(pB, (@colIdx * 4 + @ri) * 8), expectOk(get2(solMany, @ri, @colIdx)), 1.0e-12));
-      ri <- @ri + 1
-    };
-    colIdx <- @colIdx + 1
+  for (colIdx = 0) {
+    if (colIdx < 5) {
+      for (ri = 0) {
+        if (ri < 4) {
+          assert(approx(readF64Le(pB, (colIdx * 4 + ri) * 8), expectOk(get2(solMany, ri, colIdx)), 1.0e-12));
+          continue(ri + 1)
+        } else ()
+      };
+      continue(colIdx + 1)
+    } else ()
   };
 
   // (b) upperRowMajor = false
   let _ = expectOk(dsyrkRaw(false, true, 4, 7, 1.0, pA, 4, 0.0, pG, 4));
-  dIdx <- 0;
-  while (@dIdx < 4) {
-    let off = (@dIdx * 4 + @dIdx) * 8;
-    writeF64Le(pG, off, readF64Le(pG, off) + 2.5);
-    dIdx <- @dIdx + 1
+  for (dIdx = 0) {
+    if (dIdx < 4) {
+      let off = (dIdx * 4 + dIdx) * 8;
+      writeF64Le(pG, off, readF64Le(pG, off) + 2.5);
+      continue(dIdx + 1)
+    } else ()
   };
   let _ = expectOk(dpotrfRaw(false, 4, pG, 4));
   let _ = expectOk(npyCopy2dToF64Ptr(expectOk(transpose2d(rhsMat)), pB, 4));
   let _ = expectOk(dpotrsRaw(false, 4, 5, pG, 4, pB, 4));
-  colIdx <- 0;
-  while (@colIdx < 5) {
-    let ri = cell 0;
-    while (@ri < 4) {
-      assert(approx(readF64Le(pB, (@colIdx * 4 + @ri) * 8), expectOk(get2(solMany, @ri, @colIdx)), 1.0e-12));
-      ri <- @ri + 1
-    };
-    colIdx <- @colIdx + 1
+  for (colIdx = 0) {
+    if (colIdx < 5) {
+      for (ri = 0) {
+        if (ri < 4) {
+          assert(approx(readF64Le(pB, (colIdx * 4 + ri) * 8), expectOk(get2(solMany, ri, colIdx)), 1.0e-12));
+          continue(ri + 1)
+        } else ()
+      };
+      continue(colIdx + 1)
+    } else ()
   };
 
   // dgemmRaw & mirror helpers
@@ -1406,11 +1418,7 @@ def testBlas3SyrkAndDpotrs(): Void = {
 
 def testSimdPrimitives(): Void = {
   let lens = [0, 1, 3, 4, 5, 15, 16, 17, 31, 32, 33, 137];
-  let curLen = cell lens;
-  while (match @curLen { Cons(_, _) -> true, Nil -> false }) {
-    let n = match @curLen { Cons(h, _) -> h, Nil -> 0 };
-    curLen <- match @curLen { Cons(_, t) -> t, Nil -> Nil };
-
+  for n in lens {
     let sz = if (n > 0) n else 1;
     let pI8 = test_malloc(sz);
     let pF32 = test_malloc(sz * 4);
@@ -1419,12 +1427,12 @@ def testSimdPrimitives(): Void = {
     let pF64b = test_malloc(sz * 8);
 
     // Populate signed Int8 across full [-128..127] with explicit -128 sentinels
-    let i = cell 0;
-    while (@i < n) {
-      let k = @i;
-      let q = if (k % 11 == 0) -128 else ((k * 29) % 255) - 127;
-      setByte(pI8, k, q);
-      i <- k + 1
+    for (k = 0) {
+      if (k < n) {
+        let q = if (k % 11 == 0) -128 else ((k * 29) % 255) - 127;
+        setByte(pI8, k, q);
+        continue(k + 1)
+      } else ()
     };
 
     let sc32 = floatToF32(4.5 / 127.0);
@@ -1434,73 +1442,79 @@ def testSimdPrimitives(): Void = {
 
     // 1. unpackI8ToF32Ptr
     unpackI8ToF32Ptr(pI8, pF32, n, sc32, bi32);
-    i <- 0;
-    while (@i < n) {
-      let k = @i;
-      let q = readI8(pI8, k);
-      let exp32 = floatToF32(intToFloat(q)) * sc32 + bi32;
-      assert(approx(f32ToFloat(readF32Le(pF32, k * 4)), f32ToFloat(exp32), 1.0e-5));
-      i <- k + 1
+    for (i = 0) {
+      if (i < n) {
+        let k = i;
+        let q = readI8(pI8, k);
+        let exp32 = floatToF32(intToFloat(q)) * sc32 + bi32;
+        assert(approx(f32ToFloat(readF32Le(pF32, k * 4)), f32ToFloat(exp32), 1.0e-5));
+        continue(k + 1)
+      } else ()
     };
 
     // 2. unpackI8ToF32SentinelPtr (NaN sentinel)
     unpackI8ToF32SentinelPtr(pI8, pF32, n, sc32, bi32, -128, nan32());
-    i <- 0;
-    while (@i < n) {
-      let k = @i;
-      let q = readI8(pI8, k);
-      let got = readF32Le(pF32, k * 4);
-      if (q == -128) assert(isNan32(got))
-      else {
-        let exp32 = floatToF32(intToFloat(q)) * sc32 + bi32;
-        assert(approx(f32ToFloat(got), f32ToFloat(exp32), 1.0e-5))
-      };
-      i <- k + 1
+    for (i = 0) {
+      if (i < n) {
+        let k = i;
+        let q = readI8(pI8, k);
+        let got = readF32Le(pF32, k * 4);
+        if (q == -128) assert(isNan32(got))
+        else {
+          let exp32 = floatToF32(intToFloat(q)) * sc32 + bi32;
+          assert(approx(f32ToFloat(got), f32ToFloat(exp32), 1.0e-5))
+        };
+        continue(k + 1)
+      } else ()
     };
 
     // 3. unpackI8ToF64Ptr & unpackI8ToF64SentinelPtr
     unpackI8ToF64Ptr(pI8, pF64, n, sc64, bi64);
-    i <- 0;
-    while (@i < n) {
-      let k = @i;
-      let q = readI8(pI8, k);
-      assert(approx(readF64Le(pF64, k * 8), intToFloat(q) * sc64 + bi64, 1.0e-14));
-      i <- k + 1
+    for (i = 0) {
+      if (i < n) {
+        let k = i;
+        let q = readI8(pI8, k);
+        assert(approx(readF64Le(pF64, k * 8), intToFloat(q) * sc64 + bi64, 1.0e-14));
+        continue(k + 1)
+      } else ()
     };
 
     unpackI8ToF64SentinelPtr(pI8, pF64, n, sc64, bi64, -128, nan64());
-    i <- 0;
-    while (@i < n) {
-      let k = @i;
-      let q = readI8(pI8, k);
-      let got = readF64Le(pF64, k * 8);
-      if (q == -128) assert(isNan64(got))
-      else assert(approx(got, intToFloat(q) * sc64 + bi64, 1.0e-14));
-      i <- k + 1
+    for (i = 0) {
+      if (i < n) {
+        let k = i;
+        let q = readI8(pI8, k);
+        let got = readF64Le(pF64, k * 8);
+        if (q == -128) assert(isNan64(got))
+        else assert(approx(got, intToFloat(q) * sc64 + bi64, 1.0e-14));
+        continue(k + 1)
+      } else ()
     };
 
     // 4. f32ToF64Ptr and f64ToF32Ptr
     unpackI8ToF32SentinelPtr(pI8, pF32, n, sc32, floatToF32(0.0), -128, floatToF32(0.0));
     f32ToF64Ptr(pF32, pF64, n);
     f64ToF32Ptr(pF64, pF32b, n);
-    i <- 0;
-    while (@i < n) {
-      let k = @i;
-      let orig = readF32Le(pF32, k * 4);
-      assert(approx(readF64Le(pF64, k * 8), f32ToFloat(orig), 1.0e-12));
-      assert(readF32Le(pF32b, k * 4) == orig);
-      i <- k + 1
+    for (i = 0) {
+      if (i < n) {
+        let k = i;
+        let orig = readF32Le(pF32, k * 4);
+        assert(approx(readF64Le(pF64, k * 8), f32ToFloat(orig), 1.0e-12));
+        assert(readF32Le(pF32b, k * 4) == orig);
+        continue(k + 1)
+      } else ()
     };
 
     // 5. packF32ToI8Ptr roundtrip (including NaN -> -128 and clamping)
     unpackI8ToF32SentinelPtr(pI8, pF32, n, sc32, floatToF32(0.0), -128, nan32());
     let pPacked = test_malloc(sz);
     packF32ToI8Ptr(pF32, pPacked, n, floatToF32(127.0 / 4.5), -127, 127, -128);
-    i <- 0;
-    while (@i < n) {
-      let k = @i;
-      assert(readI8(pPacked, k) == readI8(pI8, k));
-      i <- k + 1
+    for (i = 0) {
+      if (i < n) {
+        let k = i;
+        assert(readI8(pPacked, k) == readI8(pI8, k));
+        continue(k + 1)
+      } else ()
     };
     test_free(pPacked);
 
@@ -1566,23 +1580,23 @@ def makeFortranI64NpyBytes(shapeStr: String, colMajorVals: List Int): (ForeignPt
     setByte(p, 7, 0);
     putU16Le(p, 8, hdrLen);
     copyStrToBuf(p, 10, dict);
-    let j = cell dLen;
-    while (@j < hdrLen - 1) {
-      setByte(p, 10 + @j, 32);
-      j <- @j + 1
+    for (j = dLen) {
+      if (j < hdrLen - 1) {
+        setByte(p, 10 + j, 32);
+        continue(j + 1)
+      } else ()
     };
     setByte(p, 10 + hdrLen - 1, 10);
-    let cur = cell colMajorVals;
-    let idx = cell 0;
-    while (@idx < n) {
-      match @cur {
-        Cons(v, rest) -> {
-          sys.ffi.writeI64Le(p, 10 + hdrLen + @idx * 8, v);
-          cur <- rest;
-          idx <- @idx + 1
-        },
-        Nil -> { idx <- n },
-      }
+    for (idx = 0, cur = colMajorVals) {
+      if (idx < n) {
+        match cur {
+          Cons(v, rest) -> {
+            sys.ffi.writeI64Le(p, 10 + hdrLen + idx * 8, v);
+            continue(idx + 1, rest)
+          },
+          Nil -> (),
+        }
+      } else ()
     }
   });
   (buf, total)
@@ -1608,51 +1622,55 @@ def testAstraPr8Regressions(): Void = {
   // (a) unpackI8ToF32Ptr / unpackI8ToF32SentinelPtr / unpackI8ToF64Ptr / unpackI8ToF64SentinelPtr
   //     Width = 16 -> test n = 15 (width-1), 16 (width), 17 (width+1)
   let unpackLens = [15, 16, 17];
-  let curUL = cell unpackLens;
-  while (match @curUL { Cons(_, _) -> true, Nil -> false }) {
-    let n = match @curUL { Cons(h, _) -> h, Nil -> 0 };
-    curUL <- match @curUL { Cons(_, t) -> t, Nil -> Nil };
-
+  for n in unpackLens {
     let pI8 = test_malloc(n);
     let pF32 = test_malloc(n * 4);
     let pF64 = test_malloc(n * 8);
-    let i = cell 0;
-    while (@i < n) { setByte(pI8, @i, 2); i <- @i + 1 };
+    for (i = 0) {
+      if (i < n) {
+        setByte(pI8, i, 2);
+        continue(i + 1)
+      } else ()
+    };
 
     unpackI8ToF32Ptr(pI8, pF32, n, sc32, bi32);
-    i <- 0;
-    while (@i < n) {
-      let v = readF32Le(pF32, @i * 4);
-      assert(isFinite32(v));
-      assert(f32ToBits32(v) == refF32Bits);
-      i <- @i + 1
+    for (i = 0) {
+      if (i < n) {
+        let v = readF32Le(pF32, i * 4);
+        assert(isFinite32(v));
+        assert(f32ToBits32(v) == refF32Bits);
+        continue(i + 1)
+      } else ()
     };
 
     unpackI8ToF32SentinelPtr(pI8, pF32, n, sc32, bi32, -128, floatToF32(0.0));
-    i <- 0;
-    while (@i < n) {
-      let v = readF32Le(pF32, @i * 4);
-      assert(isFinite32(v));
-      assert(f32ToBits32(v) == refF32Bits);
-      i <- @i + 1
+    for (i = 0) {
+      if (i < n) {
+        let v = readF32Le(pF32, i * 4);
+        assert(isFinite32(v));
+        assert(f32ToBits32(v) == refF32Bits);
+        continue(i + 1)
+      } else ()
     };
 
     unpackI8ToF64Ptr(pI8, pF64, n, sc64, bi64);
-    i <- 0;
-    while (@i < n) {
-      let v = readF64Le(pF64, @i * 8);
-      assert(isFinite64(v));
-      assert(floatToBits64(v) == refF64Bits);
-      i <- @i + 1
+    for (i = 0) {
+      if (i < n) {
+        let v = readF64Le(pF64, i * 8);
+        assert(isFinite64(v));
+        assert(floatToBits64(v) == refF64Bits);
+        continue(i + 1)
+      } else ()
     };
 
     unpackI8ToF64SentinelPtr(pI8, pF64, n, sc64, bi64, -128, 0.0);
-    i <- 0;
-    while (@i < n) {
-      let v = readF64Le(pF64, @i * 8);
-      assert(isFinite64(v));
-      assert(floatToBits64(v) == refF64Bits);
-      i <- @i + 1
+    for (i = 0) {
+      if (i < n) {
+        let v = readF64Le(pF64, i * 8);
+        assert(isFinite64(v));
+        assert(floatToBits64(v) == refF64Bits);
+        continue(i + 1)
+      } else ()
     };
 
     test_free(pI8);
@@ -1662,32 +1680,30 @@ def testAstraPr8Regressions(): Void = {
 
   // (b) affineF32Ptr & axpyF32Ptr: width = 4 -> test n = 3, 4, 5
   let f32Lens = [3, 4, 5];
-  let curF32L = cell f32Lens;
-  while (match @curF32L { Cons(_, _) -> true, Nil -> false }) {
-    let n = match @curF32L { Cons(h, _) -> h, Nil -> 0 };
-    curF32L <- match @curF32L { Cons(_, t) -> t, Nil -> Nil };
-
+  for n in f32Lens {
     let pX = test_malloc(n * 4);
     let pY = test_malloc(n * 4);
     fillF32Ptr(pX, n, intToF32(2));
 
     affineF32Ptr(pX, pY, n, sc32, bi32);
-    let i = cell 0;
-    while (@i < n) {
-      let v = readF32Le(pY, @i * 4);
-      assert(isFinite32(v));
-      assert(f32ToBits32(v) == refF32Bits);
-      i <- @i + 1
+    for (i = 0) {
+      if (i < n) {
+        let v = readF32Le(pY, i * 4);
+        assert(isFinite32(v));
+        assert(f32ToBits32(v) == refF32Bits);
+        continue(i + 1)
+      } else ()
     };
 
     fillF32Ptr(pY, n, bi32);
     axpyF32Ptr(pX, pY, n, sc32);
-    i <- 0;
-    while (@i < n) {
-      let v = readF32Le(pY, @i * 4);
-      assert(isFinite32(v));
-      assert(f32ToBits32(v) == refF32Bits);
-      i <- @i + 1
+    for (i = 0) {
+      if (i < n) {
+        let v = readF32Le(pY, i * 4);
+        assert(isFinite32(v));
+        assert(f32ToBits32(v) == refF32Bits);
+        continue(i + 1)
+      } else ()
     };
 
     test_free(pX);
@@ -1696,22 +1712,19 @@ def testAstraPr8Regressions(): Void = {
 
   // (c) axpyF64Ptr: width = 2 -> test n = 1, 2, 3
   let f64Lens = [1, 2, 3];
-  let curF64L = cell f64Lens;
-  while (match @curF64L { Cons(_, _) -> true, Nil -> false }) {
-    let n = match @curF64L { Cons(h, _) -> h, Nil -> 0 };
-    curF64L <- match @curF64L { Cons(_, t) -> t, Nil -> Nil };
-
+  for n in f64Lens {
     let pX = test_malloc(n * 8);
     let pY = test_malloc(n * 8);
     fillF64Ptr(pX, n, 2.0);
     fillF64Ptr(pY, n, bi64);
     axpyF64Ptr(pX, pY, n, sc64);
-    let i = cell 0;
-    while (@i < n) {
-      let v = readF64Le(pY, @i * 8);
-      assert(isFinite64(v));
-      assert(floatToBits64(v) == refF64Bits);
-      i <- @i + 1
+    for (i = 0) {
+      if (i < n) {
+        let v = readF64Le(pY, i * 8);
+        assert(isFinite64(v));
+        assert(floatToBits64(v) == refF64Bits);
+        continue(i + 1)
+      } else ()
     };
     test_free(pX);
     test_free(pY)
@@ -1724,11 +1737,12 @@ def testAstraPr8Regressions(): Void = {
   let cF32Split = test_malloc(cn * 4);
   let cF64Full = test_malloc(cn * 8);
   let cF64Split = test_malloc(cn * 8);
-  let ci = cell 0;
-  while (@ci < cn) {
-    let q = if (@ci % 6 == 0) -128 else if (@ci % 2 == 0) 2 else -2;
-    setByte(cI8, @ci, q);
-    ci <- @ci + 1
+  for (ci = 0) {
+    if (ci < cn) {
+      let q = if (ci % 6 == 0) -128 else if (ci % 2 == 0) 2 else -2;
+      setByte(cI8, ci, q);
+      continue(ci + 1)
+    } else ()
   };
   unpackI8ToF32SentinelPtr(cI8, cF32Full, cn, sc32, bi32, -128, floatToF32(-7.0));
   unpackI8ToF32SentinelPtr(cI8, cF32Split, 5, sc32, bi32, -128, floatToF32(-7.0));
@@ -1738,11 +1752,12 @@ def testAstraPr8Regressions(): Void = {
   unpackI8ToF64SentinelPtr(cI8, cF64Split, 5, sc64, bi64, -128, -7.0);
   unpackI8ToF64SentinelPtr(offset(cI8, 5), offset(cF64Split, 5 * 8), 7, sc64, bi64, -128, -7.0);
   unpackI8ToF64SentinelPtr(offset(cI8, 12), offset(cF64Split, 12 * 8), 7, sc64, bi64, -128, -7.0);
-  ci <- 0;
-  while (@ci < cn) {
-    assert(f32ToBits32(readF32Le(cF32Full, @ci * 4)) == f32ToBits32(readF32Le(cF32Split, @ci * 4)));
-    assert(floatToBits64(readF64Le(cF64Full, @ci * 8)) == floatToBits64(readF64Le(cF64Split, @ci * 8)));
-    ci <- @ci + 1
+  for (ci = 0) {
+    if (ci < cn) {
+      assert(f32ToBits32(readF32Le(cF32Full, ci * 4)) == f32ToBits32(readF32Le(cF32Split, ci * 4)));
+      assert(floatToBits64(readF64Le(cF64Full, ci * 8)) == floatToBits64(readF64Le(cF64Split, ci * 8)));
+      continue(ci + 1)
+    } else ()
   };
 
   // Also chunking invariance for affineF32Ptr, axpyF32Ptr, axpyF64Ptr
@@ -1766,11 +1781,12 @@ def testAstraPr8Regressions(): Void = {
   axpyF64Ptr(cX64, cY64B, 5, sc64);
   axpyF64Ptr(offset(cX64, 5 * 8), offset(cY64B, 5 * 8), 7, sc64);
   axpyF64Ptr(offset(cX64, 12 * 8), offset(cY64B, 12 * 8), 7, sc64);
-  ci <- 0;
-  while (@ci < cn) {
-    assert(f32ToBits32(readF32Le(cY32A, @ci * 4)) == f32ToBits32(readF32Le(cY32B, @ci * 4)));
-    assert(floatToBits64(readF64Le(cY64A, @ci * 8)) == floatToBits64(readF64Le(cY64B, @ci * 8)));
-    ci <- @ci + 1
+  for (ci = 0) {
+    if (ci < cn) {
+      assert(f32ToBits32(readF32Le(cY32A, ci * 4)) == f32ToBits32(readF32Le(cY32B, ci * 4)));
+      assert(floatToBits64(readF64Le(cY64A, ci * 8)) == floatToBits64(readF64Le(cY64B, ci * 8)));
+      continue(ci + 1)
+    } else ()
   };
   test_free(cI8);
   test_free(cF32Full);
@@ -1792,21 +1808,22 @@ def testAstraPr8Regressions(): Void = {
   let sI8 = test_malloc(sN);
   let sF32 = test_malloc(sN * 4);
   let sF64 = test_malloc(sN * 8);
-  let si = cell 0;
-  while (@si < sN) { setByte(sI8, @si, -128); si <- @si + 1 };
+  for (si = 0) {
+    if (si < sN) {
+      setByte(sI8, si, -128);
+      continue(si + 1)
+    } else ()
+  };
   let badSentinels = [4294967168, 128, -129, 256];
-  let curBS = cell badSentinels;
-  while (match @curBS { Cons(_, _) -> true, Nil -> false }) {
-    let badSent = match @curBS { Cons(h, _) -> h, Nil -> 0 };
-    curBS <- match @curBS { Cons(_, t) -> t, Nil -> Nil };
-
+  for badSent in badSentinels {
     unpackI8ToF32SentinelPtr(sI8, sF32, sN, floatToF32(1.0), floatToF32(0.0), badSent, floatToF32(66.0));
     unpackI8ToF64SentinelPtr(sI8, sF64, sN, 1.0, 0.0, badSent, 66.0);
-    si <- 0;
-    while (@si < sN) {
-      assert(f32ToBits32(readF32Le(sF32, @si * 4)) == f32ToBits32(intToF32(-128)));
-      assert(floatToBits64(readF64Le(sF64, @si * 8)) == floatToBits64(-128.0));
-      si <- @si + 1
+    for (si = 0) {
+      if (si < sN) {
+        assert(f32ToBits32(readF32Le(sF32, si * 4)) == f32ToBits32(intToF32(-128)));
+        assert(floatToBits64(readF64Le(sF64, si * 8)) == floatToBits64(-128.0));
+        continue(si + 1)
+      } else ()
     }
   };
   // Non-positive n guards (n = -5) must safely no-op
@@ -1873,16 +1890,18 @@ def testAstraPr8Regressions(): Void = {
   // (a) Direct npyCopyToF32Ptr & npyCopy2dToF32Ptr (contiguous, padded stride, transposed strided)
   let pOut32 = test_malloc(12 * 4);
   let _ = expectOk(npyCopyToF32Ptr(i64Mat, pOut32, 6));
-  let idx = cell 0;
-  while (@idx < 6) {
-    assert((f32ToBits32(readF32Le(pOut32, @idx * 4)) & mask32) == arrayGet(expArr, @idx));
-    idx <- @idx + 1
+  for (idx = 0) {
+    if (idx < 6) {
+      assert((f32ToBits32(readF32Le(pOut32, idx * 4)) & mask32) == arrayGet(expArr, idx));
+      continue(idx + 1)
+    } else ()
   };
   let _ = expectOk(npyCopy2dToF32Ptr(i64Mat, pOut32, 3));
-  idx <- 0;
-  while (@idx < 6) {
-    assert((f32ToBits32(readF32Le(pOut32, @idx * 4)) & mask32) == arrayGet(expArr, @idx));
-    idx <- @idx + 1
+  for (idx = 0) {
+    if (idx < 6) {
+      assert((f32ToBits32(readF32Le(pOut32, idx * 4)) & mask32) == arrayGet(expArr, idx));
+      continue(idx + 1)
+    } else ()
   };
   // Padded dstRowStride = 5 (> cols = 3)
   let _ = expectOk(npyCopy2dToF32Ptr(i64Mat, pOut32, 5));
@@ -1925,16 +1944,18 @@ def testAstraPr8Regressions(): Void = {
 
   // Standalone npyReadToF32Ptr on C and Fortran files
   let _ = expectOk(npyReadToF32Ptr(fC, pOut32, 6));
-  idx <- 0;
-  while (@idx < 6) {
-    assert((f32ToBits32(readF32Le(pOut32, @idx * 4)) & mask32) == arrayGet(expArr, @idx));
-    idx <- @idx + 1
+  for (idx = 0) {
+    if (idx < 6) {
+      assert((f32ToBits32(readF32Le(pOut32, idx * 4)) & mask32) == arrayGet(expArr, idx));
+      continue(idx + 1)
+    } else ()
   };
   let _ = expectOk(npyReadToF32Ptr(fF2, pOut32, 6));
-  idx <- 0;
-  while (@idx < 6) {
-    assert((f32ToBits32(readF32Le(pOut32, @idx * 4)) & mask32) == arrayGet(expArr, @idx));
-    idx <- @idx + 1
+  for (idx = 0) {
+    if (idx < 6) {
+      assert((f32ToBits32(readF32Le(pOut32, idx * 4)) & mask32) == arrayGet(expArr, idx));
+      continue(idx + 1)
+    } else ()
   };
 
   writeMultiEntryZip(fNpz, [
@@ -1947,27 +1968,25 @@ def testAstraPr8Regressions(): Void = {
 
   let _ = expectOk(withNpz(fNpz, (arc) -> {
     let memberNames = ["c_stored", "c_deflate", "f2_stored", "f2_deflate", "f3_deflate"];
-    let curM = cell memberNames;
-    while (match @curM { Cons(_, _) -> true, Nil -> false }) {
-      let nm = match @curM { Cons(h, _) -> h, Nil -> "" };
-      curM <- match @curM { Cons(_, t) -> t, Nil -> Nil };
-
+    for nm in memberNames {
       // npzReadToF32Ptr
       let _ = npzReadToF32Ptr(arc, nm, pOut32, 6)?;
-      let k = cell 0;
-      while (@k < 6) {
-        assert((f32ToBits32(readF32Le(pOut32, @k * 4)) & mask32) == arrayGet(expArr, @k));
-        k <- @k + 1
+      for (k = 0) {
+        if (k < 6) {
+          assert((f32ToBits32(readF32Le(pOut32, k * 4)) & mask32) == arrayGet(expArr, k));
+          continue(k + 1)
+        } else ()
       };
 
       // npzLoadAsF32
       let nd32 = npzLoadAsF32(arc, nm)?;
       let flat32 = reshape(nd32, [6])?;
-      k <- 0;
-      while (@k < 6) {
-        let v = get1(flat32, @k)?;
-        assert((f32ToBits32(v) & mask32) == arrayGet(expArr, @k));
-        k <- @k + 1
+      for (k = 0) {
+        if (k < 6) {
+          let v = get1(flat32, k)?;
+          assert((f32ToBits32(v) & mask32) == arrayGet(expArr, k));
+          continue(k + 1)
+        } else ()
       }
     };
     Ok(())

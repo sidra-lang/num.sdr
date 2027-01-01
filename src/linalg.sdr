@@ -458,51 +458,57 @@ pub def (BlasFloat a) => matvec(a: NdArray a, x: NdArray a): Result (NdArray a) 
 /// Mirror the upper triangle (`r < c`) into the lower triangle (`c, r`) of a row-major
 /// `n x n` `Float` matrix with row stride `ldc` (in elements).
 pub def mirrorUpperToLowerF64(c: Ptr, n: Int, ldc: Int): Void = {
-  let r = cell 0;
-  while (@r < n) {
-    let rv = @r;
-    let col = cell (rv + 1);
-    while (@col < n) {
-      let cv = @col;
-      let v = readF64Le(c, (rv * ldc + cv) * 8);
-      writeF64Le(c, (cv * ldc + rv) * 8, v);
-      col <- cv + 1
-    };
-    r <- rv + 1
+  for (r = 0) {
+    if (r < n) {
+      let rv = r;
+      for (col = (rv + 1)) {
+        if (col < n) {
+          let cv = col;
+          let v = readF64Le(c, (rv * ldc + cv) * 8);
+          writeF64Le(c, (cv * ldc + rv) * 8, v);
+          continue(cv + 1)
+        } else ()
+      };
+      continue(rv + 1)
+    } else ()
   }
 }
 
 /// Mirror the lower triangle (`r > c`) into the upper triangle (`c, r`) of a row-major
 /// `n x n` `Float` matrix with row stride `ldc` (in elements).
 pub def mirrorLowerToUpperF64(c: Ptr, n: Int, ldc: Int): Void = {
-  let r = cell 1;
-  while (@r < n) {
-    let rv = @r;
-    let col = cell 0;
-    while (@col < rv) {
-      let cv = @col;
-      let v = readF64Le(c, (rv * ldc + cv) * 8);
-      writeF64Le(c, (cv * ldc + rv) * 8, v);
-      col <- cv + 1
-    };
-    r <- rv + 1
+  for (r = 1) {
+    if (r < n) {
+      let rv = r;
+      for (col = 0) {
+        if (col < rv) {
+          let cv = col;
+          let v = readF64Le(c, (rv * ldc + cv) * 8);
+          writeF64Le(c, (cv * ldc + rv) * 8, v);
+          continue(cv + 1)
+        } else ()
+      };
+      continue(rv + 1)
+    } else ()
   }
 }
 
 def (BlasFloat a) => mirrorUpperMut(m: MutNdArray a, n: Int): Void = {
   let es = m.elemSize;
   withForeign(m.buf, (p) -> {
-    let r = cell 0;
-    while (@r < n) {
-      let rv = @r;
-      let col = cell (rv + 1);
-      while (@col < n) {
-        let cv = @col;
-        let v: a = scalarReadLe(p, (rv * n + cv) * es);
-        scalarWriteLe(p, (cv * n + rv) * es, v);
-        col <- cv + 1
-      };
-      r <- rv + 1
+    for (r = 0) {
+      if (r < n) {
+        let rv = r;
+        for (col = (rv + 1)) {
+          if (col < n) {
+            let cv = col;
+            let v: a = scalarReadLe(p, (rv * n + cv) * es);
+            scalarWriteLe(p, (cv * n + rv) * es, v);
+            continue(cv + 1)
+          } else ()
+        };
+        continue(rv + 1)
+      } else ()
     }
   })
 }
@@ -767,17 +773,19 @@ def rowMajorToColMajorF64(a: NdArray Float): Result ForeignPtr NumErr = {
   let rows64 = intToI64(rows);
   withForeignPtr(dst, (pd) ->
     withForeignPtr(a.buf, (ps) -> {
-      let r = cell 0;
-      while (@r < rows) {
-        let r64 = intToI64(@r);
-        let c = cell 0;
-        while (@c < cols) {
-          let c64 = intToI64(@c);
-          let v = sys.ffi.readF64Le(ps, (a.offset + r64 * rs + c64 * cs) * intToI64(8));
-          sys.ffi.writeF64Le(pd, (c64 * rows64 + r64) * intToI64(8), v);
-          c <- @c + 1
-        };
-        r <- @r + 1
+      for (r = 0) {
+        if (r < rows) {
+          let r64 = intToI64(r);
+          for (c = 0) {
+            if (c < cols) {
+              let c64 = intToI64(c);
+              let v = sys.ffi.readF64Le(ps, (a.offset + r64 * rs + c64 * cs) * intToI64(8));
+              sys.ffi.writeF64Le(pd, (c64 * rows64 + r64) * intToI64(8), v);
+              continue(c + 1)
+            } else ()
+          };
+          continue(r + 1)
+        } else ()
       }
     })
   );
@@ -790,17 +798,19 @@ def colMajorToRowMajorF64(colBuf: ForeignPtr, rows: Int, cols: Int): Result (NdA
   let cols64 = intToI64(cols);
   withForeignPtr(out.buf, (pd) ->
     withForeignPtr(colBuf, (ps) -> {
-      let r = cell 0;
-      while (@r < rows) {
-        let r64 = intToI64(@r);
-        let c = cell 0;
-        while (@c < cols) {
-          let c64 = intToI64(@c);
-          let v = sys.ffi.readF64Le(ps, (c64 * rows64 + r64) * intToI64(8));
-          sys.ffi.writeF64Le(pd, (r64 * cols64 + c64) * intToI64(8), v);
-          c <- @c + 1
-        };
-        r <- @r + 1
+      for (r = 0) {
+        if (r < rows) {
+          let r64 = intToI64(r);
+          for (c = 0) {
+            if (c < cols) {
+              let c64 = intToI64(c);
+              let v = sys.ffi.readF64Le(ps, (c64 * rows64 + r64) * intToI64(8));
+              sys.ffi.writeF64Le(pd, (r64 * cols64 + c64) * intToI64(8), v);
+              continue(c + 1)
+            } else ()
+          };
+          continue(r + 1)
+        } else ()
       }
     })
   );
@@ -953,15 +963,17 @@ pub def cholesky(a: NdArray Float): Result Cholesky NumErr = {
       } else {
         let n64 = intToI64(n);
         withForeignPtr(out.buf, (p) -> {
-          let r = cell 0;
-          while (@r < n) {
-            let r64 = intToI64(@r);
-            let c = cell (@r + 1);
-            while (@c < n) {
-              sys.ffi.writeF64Le(p, (r64 * n64 + intToI64(@c)) * intToI64(8), 0.0);
-              c <- @c + 1
-            };
-            r <- @r + 1
+          for (r = 0) {
+            if (r < n) {
+              let r64 = intToI64(r);
+              for (c = (r + 1)) {
+                if (c < n) {
+                  sys.ffi.writeF64Le(p, (r64 * n64 + intToI64(c)) * intToI64(8), 0.0);
+                  continue(c + 1)
+                } else ()
+              };
+              continue(r + 1)
+            } else ()
           }
         });
         Ok(Cholesky { factor: unsafeFreeze(out) })
@@ -1442,10 +1454,11 @@ pub def lstsq(a: NdArray Float, b: NdArray Float): Result Lstsq NumErr = {
       withForeignPtr(bWork, (pd) ->
         withForeignPtr(cb.buf, (ps) -> {
           sys.ffi.copyBytes(pd, intToI64(0), ps, intToI64(0), intToI64(m) * intToI64(8));
-          let i = cell m;
-          while (@i < ldb) {
-            sys.ffi.writeF64Le(pd, intToI64(@i) * intToI64(8), 0.0);
-            i <- @i + 1
+          for (i = m) {
+            if (i < ldb) {
+              sys.ffi.writeF64Le(pd, intToI64(i) * intToI64(8), 0.0);
+              continue(i + 1)
+            } else ()
           }
         })
       );
@@ -1546,11 +1559,12 @@ pub def olsResid(x: NdArray Float, y: NdArray Float): Result OlsResid NumErr = {
   withForeignPtr(resOut.buf, (pd) ->
     withForeignPtr(cy.buf, (py) ->
       withForeignPtr(pred.buf, (pp) -> {
-        let i = cell 0;
-        while (@i < m) {
-          let off = intToI64(@i) * intToI64(8);
-          sys.ffi.writeF64Le(pd, off, sys.ffi.readF64Le(py, off) - sys.ffi.readF64Le(pp, off));
-          i <- @i + 1
+        for (i = 0) {
+          if (i < m) {
+            let off = intToI64(i) * intToI64(8);
+            sys.ffi.writeF64Le(pd, off, sys.ffi.readF64Le(py, off) - sys.ffi.readF64Le(pp, off));
+            continue(i + 1)
+          } else ()
         }
       })
     )
@@ -1579,16 +1593,18 @@ pub def psdFactor(cov: NdArray Float, eigFloor: Float): Result (NdArray Float) N
       let cs = immArrayGet(cov.strides, 1);
       let allFinite = withForeignPtr(cov.buf, (pm) -> {
         let ok = cell true;
-        let r = cell 0;
-        while (@r < rows && @ok) {
-          let r64 = intToI64(@r);
-          let c = cell @r;
-          while (@c < cols && @ok) {
-            let v = sys.ffi.readF64Le(pm, (cov.offset + r64 * rs + intToI64(@c) * cs) * intToI64(8));
-            if (!isFinite64(v)) ok <- false else ();
-            c <- @c + 1
-          };
-          r <- @r + 1
+        for (r = 0) {
+          if (r < rows && @ok) {
+            let r64 = intToI64(r);
+            for (c = r) {
+              if (c < cols && @ok) {
+                let v = sys.ffi.readF64Le(pm, (cov.offset + r64 * rs + intToI64(c) * cs) * intToI64(8));
+                if (!isFinite64(v)) ok <- false else ();
+                continue(c + 1)
+              } else ()
+            };
+            continue(r + 1)
+          } else ()
         };
         @ok
       });
@@ -1602,26 +1618,26 @@ pub def psdFactor(cov: NdArray Float, eigFloor: Float): Result (NdArray Float) N
         let badEig = withForeignPtr(out.buf, (pd) ->
           withForeignPtr(eig.vectors.buf, (pv) ->
             withForeignPtr(eig.values.buf, (pw) -> {
-              let bad = cell false;
-              let c = cell 0;
-              while (@c < n && !@bad) {
-                let c64 = intToI64(@c);
-                let ev = sys.ffi.readF64Le(pw, c64 * intToI64(8));
-                if (!isFinite64(ev)) {
-                  bad <- true
-                } else {
-                  let clamped = if (ev > eigFloor) ev else eigFloor;
-                  let s = sqrt(clamped);
-                  let r = cell 0;
-                  while (@r < n) {
-                    let off = (intToI64(@r) * n64 + c64) * intToI64(8);
-                    sys.ffi.writeF64Le(pd, off, sys.ffi.readF64Le(pv, off) * s);
-                    r <- @r + 1
-                  };
-                  c <- @c + 1
-                }
-              };
-              @bad
+              for (c = 0, bad = false) {
+                if (c < n && !bad) {
+                  let c64 = intToI64(c);
+                  let ev = sys.ffi.readF64Le(pw, c64 * intToI64(8));
+                  if (!isFinite64(ev)) {
+                    continue(c, true)
+                  } else {
+                    let clamped = if (ev > eigFloor) ev else eigFloor;
+                    let s = sqrt(clamped);
+                    for (r = 0) {
+                      if (r < n) {
+                        let off = (intToI64(r) * n64 + c64) * intToI64(8);
+                        sys.ffi.writeF64Le(pd, off, sys.ffi.readF64Le(pv, off) * s);
+                        continue(r + 1)
+                      } else ()
+                    };
+                    continue(c + 1, false)
+                  }
+                } else bad
+              }
             })
           )
         );
@@ -1650,11 +1666,12 @@ pub def ridge(x: NdArray Float, y: NdArray Float, lambda: Float): Result (NdArra
       withForeignPtr(gMut.buf, (pd) ->
         withForeignPtr(g.buf, (ps) -> {
           sys.ffi.copyBytes(pd, intToI64(0), ps, intToI64(0), nbytes);
-          let i = cell intToI64(0);
-          while (@i < p64) {
-            let off = (@i * p64 + @i) * intToI64(8);
-            sys.ffi.writeF64Le(pd, off, sys.ffi.readF64Le(pd, off) + lambda);
-            i <- @i + intToI64(1)
+          for (i = intToI64(0)) {
+            if (i < p64) {
+              let off = (i * p64 + i) * intToI64(8);
+              sys.ffi.writeF64Le(pd, off, sys.ffi.readF64Le(pd, off) + lambda);
+              continue(i + intToI64(1))
+            } else ()
           }
         })
       );
@@ -1703,12 +1720,13 @@ pub def det(a: NdArray Float): Result Float NumErr = {
           withForeignPtr(ipiv, (pp) -> {
             let acc = cell 1.0;
             let swaps = cell 0;
-            let i = cell 0;
-            while (@i < n) {
-              let i64 = intToI64(@i);
-              acc <- @acc * sys.ffi.readF64Le(pa, (i64 * n64 + i64) * intToI64(8));
-              if (sys.ffi.readI32Le(pp, @i * 4) != @i + 1) swaps <- @swaps + 1 else ();
-              i <- @i + 1
+            for (i = 0) {
+              if (i < n) {
+                let i64 = intToI64(i);
+                acc <- @acc * sys.ffi.readF64Le(pa, (i64 * n64 + i64) * intToI64(8));
+                if (sys.ffi.readI32Le(pp, i * 4) != i + 1) swaps <- @swaps + 1 else ();
+                continue(i + 1)
+              } else ()
             };
             if (@swaps % 2 == 1) -1.0 * @acc else @acc
           })
